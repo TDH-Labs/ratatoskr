@@ -1,0 +1,251 @@
+# Ratatoskr — Architecture
+
+> Ratatoskr is an independent, unofficial project. It is **not** affiliated with
+> or endorsed by the Yggdrasil Network project; it builds *on top of* Yggdrasil
+> using its public admin API.
+
+This document describes how Ratatoskr is put together and the design decisions
+behind it. It reflects the current implementation.
+
+---
+
+## 1. Philosophy
+
+Ratatoskr aims to give the everyday ease of Tailscale **without a coordination
+server** — no central account, no third-party control plane, no cloud
+dependency. It leans on properties Yggdrasil already provides:
+
+- **Self-certifying identity** — a node's IPv6 address is derived from its
+  public key, so identity cannot be forged and needs no central key authority.
+- **End-to-end encrypted IPv6 routing** — Yggdrasil handles the data plane.
+
+On top of that, Ratatoskr adds a thin, **self-hosted** membership layer: the
+first device *owns* a network and others *join* with the owner's approval. The
+owner is only needed when membership **changes** — never for traffic — which
+makes the design tolerant of disconnected/intermittent operation.
+
+Non-goals: a hosted control plane, SSO/team identity, fleet-wide instant
+revocation, or (currently) accredited/FIPS-validated crypto.
+
+---
+
+## 2. Components & topology
+
+Two containers, orchestrated by Docker Compose, sharing two named volumes and
+the host network namespace (Linux only):
+
+```
+┌────────────────────────────────────────────────────────────────┐
+│  Docker Compose (network_mode: host)                             │
+│                                                                  │
+│  ┌──────────────────────────┐      ┌─────────────────────────┐  │
+│  │  yggdrasil  (node)        │      │  app  (Ratatoskr)       │  │
+│  │  custom image + entrypoint│      │  Flask + static Next.js │  │
+│  │                           │      │  cap: NET_ADMIN, NET_RAW│  │
+│  │  admin socket  ───────────┼─────▶│  reads/writes socket    │  │
+│  │  config (JSON) ◀──────────┼─────▶│  persists peers/membership│ │
+│  │  tun: ygg0                │      │  manages ip6tables/routes│ │
+│  └──────────────────────────┘      └────────────┬────────────┘  │
+│   volumes: yggdrasil-config, yggdrasil-socket    │ :8080         │
+└──────────────────────────────────────────────────┼─────────────┘
+                                                    │
+                                          http://localhost:8080
+```
+
+- **`yggdrasil` container** (`yggdrasil/Dockerfile` + `entrypoint.sh`): wraps the
+  official Yggdrasil image. On first boot it generates a JSON config and pins
+  three things: the admin socket to the shared path, a deterministic interface
+  name (`ygg0`), and an inbound `Listen` (so peering invites work). An existing
+  config is never modified, so node identity persists.
+- **`app` container** (`Dockerfile`): multi-stage build — Node builds the static
+  Next.js export, Python runs Flask which serves that export and the API. Runs
+  with host networking + `NET_ADMIN`/`NET_RAW` so it can manage the exit-node
+  gateway, client routing, and the membership firewall on the host, and reach
+  the `ygg0` interface.
+
+Both containers run with host networking; the `app` is reachable on
+`:8080`.
+
+---
+
+## 3. Backend modules
+
+| Module | Responsibility |
+|--------|----------------|
+| `backend/app.py` | Flask app: REST API + static file serving; the admin-socket client; helpers (loopback guard, node identity, private-mode config edits). |
+| `backend/exit_node.py` | IPv6 exit **gateway** (forwarding + NAT) and **client-side** exit consumption (route a prefix through a chosen node). |
+| `backend/devices.py` | Device book ("My Devices"): named address book, ICMPv6 reachability, hosts export. |
+| `backend/network.py` | Membership: network key, signed roster, join/approve/revoke, owner key backup/import. |
+| `backend/firewall.py` | Membership enforcement: default-deny `ygg0` chain scoped to member addresses. |
+
+### Admin socket protocol
+
+Ratatoskr speaks Yggdrasil's native admin protocol (not JSON-RPC):
+
+```
+request : {"keepalive": false, "request": "getSelf", "arguments": {...}}
+reply   : {"request": {...}, "response": {...}, "status": "success"}
+```
+
+`YggdrasilSocket.send_command()` returns the `response` payload or raises on a
+non-`success` status / unreachable socket. Used for `getSelf`, `getPeers`,
+`addPeer`, `removePeer`.
+
+---
+
+## 4. State model — no database
+
+All state is small JSON files on the shared config volume. There is no SQL/NoSQL
+store, cache, or message broker.
+
+| File | Contents |
+|------|----------|
+| `/etc/yggdrasil/yggdrasil.conf` | The node's own config (JSON). Ratatoskr reads it and writes back atomically, preserving `PrivateKey` and other fields. |
+| `commander-devices.json` | Device book entries (name → Yggdrasil address). |
+| `commander-network.json` | Membership state: role, network key (owner only), signed roster, pending requests, enforcement/private flags. |
+| `commander-state.json` | Exit-node + client-exit runtime state. |
+
+> The on-disk identifiers retain the project's internal `commander-*` prefix;
+> they are implementation details independent of the product name.
+
+Peers added at runtime take effect **immediately** via the admin socket and are
+**persisted** to the config for restart durability — there is no SIGHUP reload
+across containers.
+
+---
+
+## 5. Membership model
+
+The headline feature: a sovereign "network with an owner".
+
+```
+   Owner device                         Joining device
+   ───────────                          ──────────────
+   create_network()                     join(invite)  ── pins network pubkey
+     │ generates ed25519 NETWORK KEY        │
+     │ roster v1 (signed)                   │  POST /network/join-request ──▶ owner queues
+     │                                       
+   approve(node_key) ── roster v+1 (re-signed)
+     │
+   GET /network/roster (signed) ◀── member sync ── verify against pinned key
+                                         │
+                                   apply firewall (allow members)
+```
+
+- **Trust anchor:** a dedicated ed25519 **network key**, separate from the
+  Yggdrasil node key, so it can be backed up or handed to a co-admin
+  (export/import). Ownership = possession of this key.
+- **Roster:** the member list, signed with the network key (PyNaCl). Members pin
+  the network public key at join and verify every roster they sync; tampered or
+  wrong-key rosters are rejected, and older versions can't be replayed.
+- **Join:** owner-approved. A joiner pins the network and POSTs a request to the
+  owner over the mesh; the owner approves, the roster re-signs, members re-sync.
+- **Resilience:** the network key can be exported and imported by a second
+  device (co-owner), so losing the first device doesn't orphan the network.
+
+### Authentication without tokens
+
+Management endpoints (`create`, `approve`, `revoke`, `enforcement`,
+`private-mode`, key export/import, `sync`) are **loopback-only**: you administer
+a node *from* that node. Only two endpoints are reachable over the mesh — the
+signed `roster` (read) and the `join-request` queue — so exposing the port does
+not expose control.
+
+---
+
+## 6. Enforcement & private mode
+
+Membership only matters if it restricts access. Yggdrasil is a *public* global
+mesh, so two complementary mechanisms make a network private:
+
+- **Enforcement firewall** (`firewall.py`, immediate, restart-independent): a
+  default-deny chain on `ygg0` that accepts only member addresses, plus
+  established/return traffic, ICMPv6, and the Ratatoskr port (so join/sync keep
+  working). Rebuilt on every roster change; the owner's own address is always
+  included to prevent self-lockout.
+- **Private mode** (config-level, applies on node restart): drops public peers
+  and sets `AllowedPublicKeys` to member node keys, turning the substrate into a
+  closed enclave.
+
+When enforcement is active, the exit-node gateway is also **scoped to members**,
+so the public mesh can't use the node as a free exit via the FORWARD path.
+
+---
+
+## 7. Exit node (IPv6 gateway)
+
+`TunnelRouting` was removed from Yggdrasil in v0.4, so exiting is done at the
+host networking layer:
+
+- **Server / gateway:** enable IPv6 forwarding and masquerade (NAT) traffic
+  arriving over `ygg0` and leaving via another interface. Idempotent, tagged for
+  clean removal, scoped to members when enforcement is on. IPv6 only.
+- **Client / consumer:** route a chosen prefix (default `::/0`) through a member
+  node's Yggdrasil address. The mesh range stays on a more-specific route so
+  mesh connectivity and the path to the exit node are preserved. Full-tunnel is
+  supported but experimental.
+
+---
+
+## 8. Device book & name resolution
+
+A node-local, owner-curated address book (the sovereign analogue of Tailscale's
+device list / MagicDNS). Addresses are validated against `0200::/7`; online
+status is measured by parallel ICMPv6 pings over the mesh. `GET
+/api/devices/hosts` exports `/etc/hosts`-style `name → address` lines for local
+name resolution.
+
+---
+
+## 9. Security model & trust
+
+- **Identity** is cryptographic and self-certifying (address = key hash); no key
+  authority can impersonate a node.
+- **The owner/network key** is sensitive: stored only on owner/admin devices,
+  `chmod 600`, gitignored, never logged. Compromise lets an attacker admit rogue
+  devices — treat it like a CA key.
+- **Revocation** is eventually-consistent: a revoked member is cut off from each
+  node as that node re-syncs the roster and rebuilds its firewall.
+- **The app runs privileged** (host net + `NET_ADMIN`/`NET_RAW`) to manage host
+  networking — run it only on hosts you control.
+
+---
+
+## 10. Directory layout
+
+```
+.
+├── docker-compose.yml          # Orchestrates the node + app (host networking)
+├── Dockerfile                  # Multi-stage: Next.js build + Python runtime
+├── start.sh                    # Convenience launcher
+├── yggdrasil/
+│   ├── Dockerfile              # Wraps the official Yggdrasil image
+│   └── entrypoint.sh           # Generates/pins config on first boot
+├── backend/
+│   ├── app.py                  # Flask API + static serving + admin socket
+│   ├── network.py              # Membership: keys, signed roster, join/approve
+│   ├── firewall.py             # Membership enforcement (ygg0 default-deny)
+│   ├── exit_node.py            # Exit gateway + client-side exit routing
+│   ├── devices.py              # Device book + reachability + hosts export
+│   ├── requirements.txt
+│   ├── test_app.py             # Unit tests
+│   └── API.md                  # Full API reference
+└── frontend/
+    └── src/
+        ├── app/                # Pages: dashboard, peers, devices, network, settings
+        ├── components/         # Sidebar, wizard, modals, cards
+        └── lib/api.ts          # Typed API client
+```
+
+---
+
+## 11. Known limitations
+
+- **Linux host required** (host networking, `tun`, `ip6tables`).
+- **IPv6-only** exit (no NAT64/IPv4 egress).
+- **No app-layer auth beyond loopback** for management; remote management would
+  require an explicit auth mechanism.
+- **Not accredited / not FIPS-validated** — unsuitable as-is for regulated
+  (e.g. defense) deployments without significant additional work.
+- Live multi-node behavior (cross-node sync, firewall/peering effects) should be
+  validated on real nodes; unit tests cover the logic, not the live mesh.

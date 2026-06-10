@@ -1,0 +1,359 @@
+# Ratatoskr - API Documentation
+
+## Overview
+
+The backend exposes a small REST API and serves the static frontend. All API
+endpoints return JSON.
+
+**Base URL**: `http://localhost:8080/api`
+
+---
+
+## Endpoints
+
+### 1. Health Check
+
+**GET** `/api/status`
+
+```json
+{
+  "status": "ok",
+  "yggdrasil_socket": "connected",
+  "socket_path": "/var/run/yggdrasil/yggdrasil.sock",
+  "socket_exists": true,
+  "socket_responsive": true,
+  "backend_version": "0.3.0"
+}
+```
+
+`socket_responsive` is `true` only if a `getSelf` admin call actually succeeds.
+
+---
+
+### 2. Get Node Information
+
+**GET** `/api/self`
+
+```json
+{
+  "address": "200:1234:5678:90ab:cdef:1234:5678:90ab",
+  "key": "a1b2c3d4e5f6...",
+  "subnet": "300:1234:5678:90ab::/64",
+  "routing_entries": 3,
+  "build_name": "yggdrasil",
+  "build_version": "0.5.x"
+}
+```
+
+> Note: Yggdrasil 0.4+ removed tree `coords` from `getSelf`; `routing_entries`
+> is reported instead.
+
+**Status:** `200` ok · `503` socket unreachable · `502` node returned an error.
+
+---
+
+### 3. List Peers
+
+**GET** `/api/peers`
+
+```json
+{
+  "peers": [
+    {
+      "uri": "tls://example.com:9001",
+      "address": "201:abcd::1",
+      "key": "peer_key_123",
+      "port": 1,
+      "up": true,
+      "inbound": false,
+      "uptime": 3600,
+      "bytes_sent": 1024,
+      "bytes_recv": 2048,
+      "latency_ms": 1.2
+    }
+  ]
+}
+```
+
+Fields are normalized from the admin socket (`bytes_recvd` → `bytes_recv`, etc.).
+
+---
+
+### 4. Add Peer
+
+**POST** `/api/peers`  ·  body `{"uri": "tls://example.com:9001"}`
+
+Adds the peer immediately via the admin socket (`addPeer`) and persists it to
+the on-disk config so it survives restarts.
+
+```json
+{ "status": "peer_added", "uri": "tls://example.com:9001", "persisted": true }
+```
+
+**Status:** `200` ok · `400` missing uri · `503`/`502` socket error.
+
+### 5. Remove Peer
+
+**DELETE** `/api/peers`  ·  body `{"uri": "tls://example.com:9001"}`
+
+Removes the peer via `removePeer` and from the config.
+
+```json
+{ "status": "peer_removed", "uri": "tls://example.com:9001", "persisted": true }
+```
+
+---
+
+### 6. Generate Peering Invite
+
+**GET** `/api/invite`
+
+Generates a QR code + URI pointing at the node's **public underlay address**
+and inbound port — not the Yggdrasil overlay address, which is unreachable
+before you're on the mesh.
+
+```json
+{
+  "qr_code": "data:image/png;base64,iVBORw0KGgo...",
+  "peering_string": "tls://203.0.113.5:9001",
+  "address": "203.0.113.5",
+  "ygg_address": "200:1234::1",
+  "source": "configured",
+  "note": null
+}
+```
+
+The public address is taken from the `PUBLIC_ADDRESS` env var, or auto-detected
+at runtime if unset. If neither yields an address, a placeholder is returned
+with a `note` explaining what to set. Nothing is ever hardcoded.
+
+---
+
+### 7. Bootstrap with Public Peers
+
+**POST** `/api/bootstrap`
+
+1. Fetches the public peer list (`PUBLIC_PEERS_URL`).
+2. Picks up to 3 peers, preferring US/EU regions.
+3. Adds each at runtime via `addPeer` and persists to config.
+
+```json
+{
+  "status": "bootstrapped",
+  "peers_added": ["tls://a.example:9001", "tls://b.example:9001"],
+  "failures": []
+}
+```
+
+**Status:** `200` ok · `502` could not fetch peers / none could be added.
+
+---
+
+### 8. Exit Node (IPv6 Gateway)
+
+**GET** `/api/exit-node` — current status:
+
+```json
+{
+  "enabled": true,
+  "forwarding": true,
+  "interface": "ygg0",
+  "advertised_prefix": "::/0 (configure on client nodes)",
+  "saved_intent": true
+}
+```
+
+**POST** `/api/exit-node` · body `{"enabled": true}` — enable/disable:
+
+```json
+{ "status": "exit_node_updated", "enabled": true, "forwarding": true,
+  "interface": "ygg0", "advertised_prefix": "::/0 (configure on client nodes)",
+  "saved_intent": true }
+```
+
+**How it works (modern, post-`TunnelRouting`):** Yggdrasil removed the
+`TunnelRouting` config in v0.4, so exiting is done at the host networking
+layer. Enabling turns on IPv6 forwarding and adds ip6tables rules that
+masquerade (NAT) traffic from the Yggdrasil range (`0200::/7`) out a
+non-Yggdrasil interface. Disabling removes those rules and turns forwarding
+off. This requires the container to run with host networking and the
+`NET_ADMIN` capability. IPv6 only; clients opt in by routing `::/0` (or a
+chosen prefix) to this node's Yggdrasil address.
+
+**Status:** `200` ok · `500` host networking change failed (e.g. missing
+`NET_ADMIN`, no `ip6tables`).
+
+---
+
+### 9. Device Book ("My Devices")
+
+A node-local address book of the machines you connect to — the sovereign
+analogue of Tailscale's device list / MagicDNS. There is no central registry;
+it lives only on this node.
+
+**GET** `/api/devices` (add `?check=0` to skip reachability probes)
+
+```json
+{
+  "devices": [
+    {
+      "name": "laptop",
+      "address": "200:1234::1",
+      "notes": "home",
+      "added": "2026-06-10T00:00:00+00:00",
+      "online": true,
+      "latency_ms": 1.5
+    }
+  ]
+}
+```
+
+`online`/`latency_ms` come from an ICMPv6 ping over the mesh (`null` if unknown).
+
+**POST** `/api/devices` · `{"name","address","notes?"}` — add (201). The address
+must be a valid Yggdrasil address (`0200::/7`); names and addresses are unique.
+
+**PUT** `/api/devices` · `{"address","name?","notes?"}` — rename / re-note.
+
+**DELETE** `/api/devices` · `{"address"}` — remove.
+
+**GET** `/api/devices/hosts` — `/etc/hosts`-style export for local name
+resolution (MagicDNS-lite):
+
+```json
+{ "hosts": "200:1234::1\tlaptop laptop.ygg\n" }
+```
+
+---
+
+### 10. Client-Side Exit Node
+
+Route **this** node's traffic through another node that has its exit gateway
+enabled (the consumer half of the exit-node feature).
+
+**GET** `/api/client-exit`
+
+```json
+{ "enabled": true, "exit_address": "200:1234::1", "prefix": "::/0", "interface": "ygg0" }
+```
+
+**POST** `/api/client-exit`
+
+```json
+// start: route a prefix through a device
+{ "enabled": true, "address": "200:1234::1", "prefix": "::/0" }
+// stop
+{ "enabled": false }
+```
+
+Adds/removes an IPv6 route for `prefix` via the exit node's Yggdrasil address on
+the mesh interface. The Yggdrasil range stays on a more-specific route so mesh
+connectivity and the path to the exit node are preserved. Full-tunnel (`::/0`)
+is supported but experimental — prefer IPv4 underlay peering to avoid routing
+loops. Requires host networking + `NET_ADMIN`.
+
+---
+
+### 11. Network Membership
+
+A sovereign, self-hosted membership layer: the first device **creates** a
+network and owns it; other devices **join** with the owner's approval. Trust is
+anchored to a dedicated ed25519 **network key** (separate from the node key, so
+it can be backed up or handed to a co-admin). The owner maintains a roster of
+members, **signed by the network key**; members pin the network public key and
+verify every roster they sync. No third party is involved, and the owner is only
+needed when membership *changes* — never for traffic.
+
+**Auth model (no tokens):** management endpoints are **loopback-only** (you
+manage your node from your node). Only the signed `roster` (read) and
+`join-request` (queue) are reachable over the mesh.
+
+- **GET** `/api/network` — status: `role` (`none`/`owner`/`member`), fingerprint,
+  members, roster version, enforcement + firewall state, and (owner) pending requests.
+- **POST** `/api/network/create` · `{"name"}` — become owner *(loopback)*.
+- **GET** `/api/network/invite` — owner's invite `{network_id, owner_address, fingerprint}` *(loopback)*.
+- **POST** `/api/network/join` · `{network_id, owner_address, name}` — pin + request to join *(loopback)*.
+- **POST** `/api/network/join-request` · `{name, ygg_address, node_key}` — owner queues a request *(mesh)*.
+- **GET** `/api/network/roster` — signed roster for member sync *(mesh)*.
+- **POST** `/api/network/approve|deny|revoke` · `{node_key}` — owner manages membership *(loopback)*.
+- **POST** `/api/network/sync` — member pulls + verifies the roster, reapplies firewall *(loopback)*.
+- **POST** `/api/network/enforcement` · `{enabled}` — toggle the membership firewall (immediate).
+- **POST** `/api/network/private-mode` · `{enabled}` — closed-enclave peering lock (applies on restart).
+- **GET** `/api/network/export-key` / **POST** `/api/network/import-key` — owner-key backup / co-admin *(loopback)*.
+- **POST** `/api/network/leave` — leave and tear down enforcement *(loopback)*.
+
+**Enforcement** installs a default-deny chain on the Yggdrasil interface
+allowing only member addresses (plus established/ICMPv6/Commander-port). When
+enforcement is on, the exit-node gateway is also scoped to members. **Private
+mode** additionally drops public peers and sets `AllowedPublicKeys` to member
+keys. Secrets note: the network private key lives only on owner/admin devices
+(chmod 600, gitignored) and is never logged.
+
+---
+
+## Admin socket protocol
+
+`YggdrasilSocket.send_command(request_name, arguments=None)` speaks Yggdrasil's
+native admin protocol (NOT JSON-RPC):
+
+- Request: `{"keepalive": false, "request": "getSelf", "arguments": {...}}`
+- Reply: `{"request": {...}, "response": {...}, "status": "success"}`
+
+The method returns the `response` payload, or raises `ValueError` if
+`status != "success"` and `ConnectionError` if the socket is unreachable.
+
+## Config management
+
+The node config is generated as JSON on first boot (see
+`yggdrasil/entrypoint.sh`) on a volume shared with the backend.
+`read_yggdrasil_config()` returns the parsed dict or `None` (it never
+fabricates a config). `persist_peer()` reads the real config and writes it back
+atomically, preserving `PrivateKey` and all other settings. Peers take effect
+immediately via the admin socket; the config edit is only for restart
+durability — there is no SIGHUP reload.
+
+---
+
+## Environment Variables
+
+- `PORT` — backend listen port (default `8080`)
+- `YGGDRASIL_SOCKET` — admin socket path (default `/var/run/yggdrasil/yggdrasil.sock`)
+- `YGGDRASIL_CONFIG` — config path (default `/etc/yggdrasil/yggdrasil.conf`)
+- `YGGDRASIL_IFNAME` — interface name for exit-node NAT (default `ygg0`)
+- `PEER_LISTEN_PORT` — inbound port advertised in invites (default `9001`)
+- `PUBLIC_ADDRESS` — public IP/hostname for invites (optional; auto-detected if unset)
+- `PUBLIC_PEERS_URL` — public peer list source
+
+---
+
+## Development
+
+```bash
+# Frontend build (static export consumed by the backend)
+npm install && npm run build
+
+# Backend
+cd backend
+pip install -r requirements.txt
+python app.py            # http://localhost:8080
+
+# Tests
+cd backend && python -m pytest test_app.py -v
+```
+
+---
+
+## Security Considerations
+
+1. The admin socket grants full control of the node; the socket volume is
+   mounted read-write because connecting to a Unix socket requires it.
+2. The app container runs with host networking + `NET_ADMIN`/`NET_RAW` to manage
+   exit-node forwarding/NAT. This is a meaningful privilege — run it only on
+   hosts you control.
+3. Running an exit node routes other nodes' traffic through your connection;
+   understand the ISP/legal implications first.
+4. Public peers added by bootstrap are operated by third parties.
+
+---
+
+**Version**: 0.3.0

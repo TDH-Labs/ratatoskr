@@ -1,0 +1,13 @@
+Ratatoskr
+Copyright 2026 The Ratatoskr Authors
+
+This product is an independent, unofficial project. It is not affiliated with,
+endorsed by, or part of the Yggdrasil Network project.
+
+Ratatoskr orchestrates and communicates with Yggdrasil
+(https://yggdrasil-network.github.io), which is licensed under the GNU Lesser
+General Public License v3.0 (LGPL-3.0). Yggdrasil runs as a separate process via
+its official container image and its source is not included in or linked by this
+project. If you build and distribute the bundled node image
+(yggdrasil/Dockerfile), include Yggdrasil's LGPL-3.0 license notice for that
+component.
