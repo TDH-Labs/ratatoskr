@@ -1,13 +1,34 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import Sidebar from "@/components/Sidebar";
+import MobileNav from "@/components/MobileNav";
+import MobileHeader from "@/components/MobileHeader";
+import PWARegister from "@/components/PWARegister";
 
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
   title: "Ratatoskr",
   description: "Sovereign network management for your Yggdrasil node",
+  applicationName: "Ratatoskr",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "Ratatoskr",
+  },
+  icons: {
+    icon: "/icons/favicon-32.png",
+    apple: "/icons/apple-touch-icon.png",
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#10b981",
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({
@@ -19,14 +40,27 @@ export default function RootLayout({
     <html lang="en">
       <body className={`${inter.className} antialiased bg-slate-50`}>
         <div className="flex h-screen overflow-hidden">
-          {/* Sidebar Navigation */}
+          {/* Desktop sidebar (hidden on mobile) */}
           <Sidebar />
-          
-          {/* Main Content Area */}
-          <main className="flex-1 overflow-y-auto bg-slate-50">
-            {children}
-          </main>
+
+          {/* Content column */}
+          <div className="flex-1 flex flex-col overflow-hidden">
+            {/* Mobile brand header (hidden on md+) */}
+            <MobileHeader />
+
+            {/* Main scroll area. Extra bottom padding on mobile clears the
+                fixed bottom tab bar (plus the safe-area inset). */}
+            <main className="flex-1 overflow-y-auto bg-slate-50 pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
+              {children}
+            </main>
+          </div>
         </div>
+
+        {/* Mobile bottom tab bar (hidden on md+) */}
+        <MobileNav />
+
+        {/* Registers the service worker (offline shell + installability) */}
+        <PWARegister />
       </body>
     </html>
   );

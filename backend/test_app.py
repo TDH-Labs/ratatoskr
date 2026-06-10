@@ -8,6 +8,7 @@ Run from this directory with:  python -m pytest test_app.py -v
 import os
 import json
 import tempfile
+from pathlib import Path as _Path
 from unittest.mock import MagicMock, patch
 
 import app
@@ -615,3 +616,56 @@ class TestNetworkEndpoints:
             resp = self.client.post('/api/network/create', json={'name': 'owner'})
             assert resp.status_code == 201
             assert resp.get_json()['role'] == 'owner'
+
+
+class TestStaticAndPWAServing:
+    """The Flask app also serves the static export, including PWA assets.
+
+    The service worker must be reachable at the root scope (/sw.js) with a
+    JavaScript MIME type, and the manifest must be served as
+    application/manifest+json, or installability/offline support break.
+    """
+
+    def setup_method(self):
+        app.app.config['TESTING'] = True
+        self.client = app.app.test_client()
+
+    def _build_dir(self, tmp):
+        root = os.path.join(tmp, 'out')
+        os.makedirs(os.path.join(root, 'icons'))
+        with open(os.path.join(root, 'index.html'), 'w') as f:
+            f.write('<!doctype html><title>Ratatoskr</title>')
+        with open(os.path.join(root, 'sw.js'), 'w') as f:
+            f.write('// service worker')
+        with open(os.path.join(root, 'manifest.webmanifest'), 'w') as f:
+            f.write('{"name": "Ratatoskr"}')
+        with open(os.path.join(root, 'icons', 'icon-192.png'), 'wb') as f:
+            f.write(b'\x89PNG\r\n')
+        return root
+
+    def test_service_worker_served_at_root_scope_as_js(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch('app.FRONTEND_BUILD_DIR', _Path(self._build_dir(tmp))):
+                resp = self.client.get('/sw.js')
+                assert resp.status_code == 200
+                assert 'javascript' in resp.headers['Content-Type']
+
+    def test_manifest_served_with_manifest_mimetype(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch('app.FRONTEND_BUILD_DIR', _Path(self._build_dir(tmp))):
+                resp = self.client.get('/manifest.webmanifest')
+                assert resp.status_code == 200
+                assert resp.headers['Content-Type'].startswith('application/manifest+json')
+
+    def test_icon_asset_served(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch('app.FRONTEND_BUILD_DIR', _Path(self._build_dir(tmp))):
+                resp = self.client.get('/icons/icon-192.png')
+                assert resp.status_code == 200
+
+    def test_client_route_falls_back_to_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch('app.FRONTEND_BUILD_DIR', _Path(self._build_dir(tmp))):
+                resp = self.client.get('/peers')
+                assert resp.status_code == 200
+                assert b'Ratatoskr' in resp.data

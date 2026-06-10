@@ -15,6 +15,7 @@ Ratatoskr is designed to compete with Tailscale on ease of use while maintaining
 - ⚡ **Zero-Config**: One-click bootstrap with public peers
 - 📱 **QR Invites**: Generate QR codes for easy peer connections
 - 🌐 **Exit Node**: Turn your node into a VPN gateway for others
+- 📲 **Installable PWA**: Add to your phone's home screen; runs full-screen with a mobile bottom-tab UI and an offline app shell
 
 ## Stack
 
@@ -43,6 +44,20 @@ docker-compose up --build
 ```
 
 The interface will be available at `http://localhost:8080`
+
+### Install on mobile (PWA)
+
+Ratatoskr ships as an installable Progressive Web App. Open the node's UI in a
+mobile browser and choose **Add to Home Screen** — it then launches full-screen
+with a native-feeling bottom tab bar, app icon, and an offline app shell (the
+service worker caches the shell and static assets but **never** caches `/api`
+responses, so live mesh state is always fresh).
+
+To reach a node from your phone, the phone must be able to talk to it — either
+on the same LAN, or by running Yggdrasil on the phone and browsing to the node's
+mesh address. A thin **remote-control client** that drives a node over the mesh
+is on the roadmap; it requires adding app-layer authentication, since management
+endpoints are loopback-only today (see `ARCHITECTURE.md`).
 
 ### Architecture
 
@@ -178,6 +193,8 @@ docker-compose down
 - [x] Signed roster + owner-approved join, with owner-key backup/co-admin
 - [x] Membership enforcement (default-deny firewall scoped to members)
 - [x] Private-network mode (closed enclave: drop public peers, member-locked peering)
+- [x] Installable PWA (manifest + service worker, mobile bottom-tab nav, offline shell)
+- [ ] Remote-control client (drive a node's UI over the mesh — needs app-layer auth)
 - [ ] Network topology visualization
 - [ ] WebSocket real-time updates
 - [ ] IPv4 (NAT64) exit support

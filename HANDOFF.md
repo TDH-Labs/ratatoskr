@@ -62,10 +62,17 @@ correctly.
 
 ## Roadmap
 
-- **Mobile (lowest-effort):** ship the web UI as a PWA, or a thin remote-control
-  client that drives a Ratatoskr *server* over the mesh — no root on the phone.
-  Android/Zapstore-friendly. A native node + management app is a much larger
-  effort (OS VPN APIs).
+- **Mobile — PWA (DONE):** the web UI is now an installable PWA (manifest +
+  service worker, mobile bottom-tab nav, offline app shell; `/api` is never
+  cached so live state stays fresh). Build/lint-verified here; **installation +
+  offline behavior on a real phone is still unverified**, like the rest of the
+  live path.
+- **Mobile — remote-control client (NEXT):** a thin client that drives a
+  Ratatoskr *server* over the mesh — no root on the phone, Android/Zapstore
+  -friendly. Blocked on **app-layer auth**: management endpoints are loopback
+  -only today, so remote control needs an explicit auth mechanism before it can
+  do more than read public/non-loopback endpoints. A native node + management
+  app is a much larger effort (OS VPN APIs).
 - Semi-automatic device discovery from `getPeers`/`getSessions` (one-click
   trust + name).
 - Persist enforcement across restarts (reconcile firewall on startup).

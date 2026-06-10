@@ -11,6 +11,7 @@ import json
 import socket
 import base64
 import random
+import mimetypes
 from io import BytesIO
 from pathlib import Path
 
@@ -29,6 +30,10 @@ import firewall
 
 app = Flask(__name__, static_folder=None)
 CORS(app)
+
+# Ensure the PWA manifest is served with the correct MIME type (Python's
+# mimetypes table doesn't know .webmanifest out of the box).
+mimetypes.add_type('application/manifest+json', '.webmanifest')
 
 # -----------------------------------------------------------------------------
 # Configuration (all overridable via environment)
