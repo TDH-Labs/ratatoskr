@@ -67,12 +67,21 @@ correctly.
   cached so live state stays fresh). Build/lint-verified here; **installation +
   offline behavior on a real phone is still unverified**, like the rest of the
   live path.
-- **Mobile — remote-control client (NEXT):** a thin client that drives a
-  Ratatoskr *server* over the mesh — no root on the phone, Android/Zapstore
-  -friendly. Blocked on **app-layer auth**: management endpoints are loopback
-  -only today, so remote control needs an explicit auth mechanism before it can
-  do more than read public/non-loopback endpoints. A native node + management
-  app is a much larger effort (OS VPN APIs).
+- **Mobile — remote-admin auth (DONE):** management is no longer loopback-only.
+  A device can be paired (Settings → Remote Admin Devices) to drive operational
+  endpoints over the mesh under two factors enforced together — an unspoofable
+  Yggdrasil source address **and** an address-bound bearer token (`admins.py`,
+  `require_admin`). Enrollment/revocation are loopback-only; key export/import
+  stay loopback-only forever. Build/test-verified (68 backend tests); **not yet
+  exercised on a live two-node mesh**.
+- **Mobile — remote-control client UX (NEXT):** the API client already supports a
+  remote base URL + token (`setRemoteConfig` in `lib/api.ts`); what's left is the
+  on-phone flow (scan pairing QR → store config → manage). A native node +
+  management app is a much larger effort (OS VPN APIs).
+- **Fleet-wide admin (LATER):** today admin tokens are per-node. A network-key
+  -signed capability (verified against the pinned network public key every node
+  already holds) would allow one credential across all nodes; trade-off is
+  harder network-wide revocation (needs a roster-distributed revocation list).
 - Semi-automatic device discovery from `getPeers`/`getSessions` (one-click
   trust + name).
 - Persist enforcement across restarts (reconcile firewall on startup).

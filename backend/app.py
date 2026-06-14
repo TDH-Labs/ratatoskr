@@ -27,9 +27,24 @@ import exit_node
 import devices
 import network
 import firewall
+import admins
 
 app = Flask(__name__, static_folder=None)
-CORS(app)
+
+# CORS: auth is bearer-token (Authorization header), never cookies, so there are
+# no ambient credentials and CSRF does not apply -- a wildcard origin is safe
+# because a third-party site still cannot read a user's token. Origins can be
+# locked down with RATATOSKR_CORS_ORIGINS (comma-separated) for defence in depth.
+_cors_origins = os.environ.get('RATATOSKR_CORS_ORIGINS', '*')
+CORS(
+    app,
+    resources={r"/api/*": {
+        "origins": '*' if _cors_origins == '*'
+                   else [o.strip() for o in _cors_origins.split(',') if o.strip()],
+    }},
+    allow_headers=["Authorization", "Content-Type"],
+    supports_credentials=False,
+)
 
 # Ensure the PWA manifest is served with the correct MIME type (Python's
 # mimetypes table doesn't know .webmanifest out of the box).
@@ -51,7 +66,7 @@ PEER_LISTEN_PORT = os.environ.get('PEER_LISTEN_PORT', '9001')
 # Left unset by default; detected at runtime if absent. Never hardcoded.
 PUBLIC_ADDRESS = os.environ.get('PUBLIC_ADDRESS', '').strip()
 
-BACKEND_VERSION = '0.3.0'
+BACKEND_VERSION = '0.4.0'
 
 
 class YggdrasilSocket:
@@ -250,6 +265,49 @@ def local_only(view):
     return wrapper
 
 
+def _bearer_token(req):
+    """Extract a bearer token from the Authorization header, or '' if absent."""
+    auth = req.headers.get('Authorization', '')
+    if auth.startswith('Bearer '):
+        return auth[len('Bearer '):].strip()
+    return ''
+
+
+def require_admin(view):
+    """
+    Gate an operational endpoint behind local-or-mesh-admin access.
+
+    Allowed if EITHER:
+      - the caller is loopback (the local trusted path), OR
+      - the caller is on the Yggdrasil mesh (0200::/7) AND presents a valid
+        bearer token bound to that mesh address (see admins.verify).
+
+    Any other caller (LAN/public IP, or a mesh caller without a valid token) is
+    refused -- so exposing the port off-mesh never exposes management. Reserved
+    for *operational* actions; key export/import and admin enrollment stay
+    loopback-only (local_only) so the trust anchor can't be exfiltrated and new
+    admins can't be minted remotely.
+    """
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        addr = request.remote_addr
+        try:
+            ip = ip_address(addr)
+        except (ValueError, TypeError):
+            return jsonify({'error': 'Could not verify caller'}), 403
+        if ip.is_loopback:
+            return view(*args, **kwargs)
+        # Remote path: must be over the mesh AND carry a valid bound token.
+        if not devices.is_ygg_address(addr):
+            return jsonify({'error': 'This action requires local or mesh-admin access'}), 403
+        rec = admins.verify(_bearer_token(request), addr)
+        if not rec:
+            return jsonify({'error': 'Admin authentication required'}), 401
+        admins.audit(request.path, addr, rec.get('id'))
+        return view(*args, **kwargs)
+    return wrapper
+
+
 def get_self_identity():
     """Return this node's (ygg_address, node_key) from the admin socket."""
     result = YggdrasilSocket().send_command('getSelf')
@@ -376,6 +434,23 @@ def api_remove_peer():
     return jsonify({'status': 'peer_removed', 'uri': uri, 'persisted': persisted})
 
 
+def _qr_data_uri(data):
+    """Render `data` as a PNG QR code and return it as a base64 data URI."""
+    qr = qrcode.QRCode(
+        version=1,
+        error_correction=qrcode.constants.ERROR_CORRECT_L,
+        box_size=10,
+        border=4,
+    )
+    qr.add_data(data)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white")
+    buffered = BytesIO()
+    img.save(buffered, format="PNG")
+    img_base64 = base64.b64encode(buffered.getvalue()).decode('utf-8')
+    return f'data:image/png;base64,{img_base64}'
+
+
 @app.route('/api/invite')
 def api_invite():
     """
@@ -404,21 +479,8 @@ def api_invite():
         note = ('Could not determine a public address. Replace the host with your '
                 'node\'s reachable IP/hostname, or set the PUBLIC_ADDRESS env var.')
 
-    qr = qrcode.QRCode(
-        version=1,
-        error_correction=qrcode.constants.ERROR_CORRECT_L,
-        box_size=10,
-        border=4,
-    )
-    qr.add_data(peering_string)
-    qr.make(fit=True)
-    img = qr.make_image(fill_color="black", back_color="white")
-    buffered = BytesIO()
-    img.save(buffered, format="PNG")
-    img_base64 = base64.b64encode(buffered.getvalue()).decode('utf-8')
-
     return jsonify({
-        'qr_code': f'data:image/png;base64,{img_base64}',
+        'qr_code': _qr_data_uri(peering_string),
         'peering_string': peering_string,
         'address': host or '',
         'ygg_address': ygg_address,
@@ -611,7 +673,7 @@ def api_network_status():
 
 
 @app.route('/api/network/create', methods=['POST'])
-@local_only
+@require_admin
 def api_network_create():
     """Create a new network and become its owner."""
     data = request.get_json(silent=True) or {}
@@ -628,7 +690,7 @@ def api_network_create():
 
 
 @app.route('/api/network/invite', methods=['GET'])
-@local_only
+@require_admin
 def api_network_invite():
     """Owner-only: the payload a new device needs to request joining."""
     try:
@@ -638,7 +700,7 @@ def api_network_invite():
 
 
 @app.route('/api/network/join', methods=['POST'])
-@local_only
+@require_admin
 def api_network_join():
     """
     Member side: pin a network from an invite and send a join request to the
@@ -699,7 +761,7 @@ def api_network_roster():
 
 
 @app.route('/api/network/approve', methods=['POST'])
-@local_only
+@require_admin
 def api_network_approve():
     """Owner-only: approve a pending join request."""
     data = request.get_json(silent=True) or {}
@@ -713,7 +775,7 @@ def api_network_approve():
 
 
 @app.route('/api/network/deny', methods=['POST'])
-@local_only
+@require_admin
 def api_network_deny():
     """Owner-only: drop a pending join request."""
     data = request.get_json(silent=True) or {}
@@ -725,7 +787,7 @@ def api_network_deny():
 
 
 @app.route('/api/network/revoke', methods=['POST'])
-@local_only
+@require_admin
 def api_network_revoke():
     """Owner-only: remove a member. Members drop it on next sync."""
     data = request.get_json(silent=True) or {}
@@ -738,7 +800,7 @@ def api_network_revoke():
 
 
 @app.route('/api/network/sync', methods=['POST'])
-@local_only
+@require_admin
 def api_network_sync():
     """Member-only: pull the signed roster from the owner and apply it."""
     state = network.load_state()
@@ -762,7 +824,7 @@ def api_network_sync():
 
 
 @app.route('/api/network/enforcement', methods=['POST'])
-@local_only
+@require_admin
 def api_network_enforcement():
     """Toggle the membership firewall (immediate, restart-independent)."""
     data = request.get_json(silent=True) or {}
@@ -787,7 +849,7 @@ def api_network_enforcement():
 
 
 @app.route('/api/network/private-mode', methods=['POST'])
-@local_only
+@require_admin
 def api_network_private_mode():
     """
     Toggle private-network mode: drop public peers and lock peering to member
@@ -839,7 +901,7 @@ def api_network_import_key():
 
 
 @app.route('/api/network/leave', methods=['POST'])
-@local_only
+@require_admin
 def api_network_leave():
     """Leave the network and tear down enforcement."""
     try:
@@ -847,6 +909,69 @@ def api_network_leave():
     except firewall.FirewallError:
         pass
     return jsonify(network.leave())
+
+
+# =============================================================================
+# REMOTE-ADMIN DEVICES (pair a phone to drive this node over the mesh)
+#
+# Enrollment and revocation are loopback-only: you authorize a device by being
+# at the node once. A paired device then drives the operational endpoints above
+# from its Yggdrasil address with a bearer token (see require_admin / admins.py).
+# =============================================================================
+@app.route('/api/admin/devices', methods=['GET'])
+@local_only
+def api_admin_devices_list():
+    """List paired admin devices (never returns tokens)."""
+    return jsonify({'devices': admins.list_devices()})
+
+
+@app.route('/api/admin/devices', methods=['POST'])
+@local_only
+def api_admin_devices_add():
+    """
+    Authorize a new remote-admin device. Returns the token ONCE, plus a QR
+    pairing payload. If `address` (the device's Yggdrasil address) is given the
+    token is bound to it immediately; otherwise it is claim-on-first-use.
+    """
+    data = request.get_json(silent=True) or {}
+    name = data.get('name') or 'device'
+    address = (data.get('address') or '').strip() or None
+    if address and not devices.is_ygg_address(address):
+        return jsonify({'error': 'address must be a Yggdrasil address (0200::/7)'}), 400
+    try:
+        record, token = admins.add_device(name, bound_address=address)
+    except admins.AdminError as e:
+        return jsonify({'error': str(e)}), 500
+
+    # Build a pairing payload the client can scan: where to reach this node over
+    # the mesh, plus the token. The overlay address is informational if absent.
+    ygg_address = ''
+    try:
+        ygg_address, _ = get_self_identity()
+    except (ConnectionError, ValueError):
+        pass
+    port = os.environ.get('PORT', '8080')
+    base_url = f'http://[{ygg_address}]:{port}' if ygg_address else ''
+    pairing = json.dumps({'base_url': base_url, 'token': token}, separators=(',', ':'))
+
+    admins.audit('admin_device_added', request.remote_addr, record['id'])
+    return jsonify({
+        'device': record,
+        'token': token,
+        'base_url': base_url,
+        'pairing_qr': _qr_data_uri(pairing) if base_url else None,
+        'note': 'Store this token now; it will not be shown again.',
+    }), 201
+
+
+@app.route('/api/admin/devices/<device_id>', methods=['DELETE'])
+@local_only
+def api_admin_devices_revoke(device_id):
+    """Revoke a paired admin device. Immediate and local."""
+    if admins.revoke_device(device_id):
+        admins.audit('admin_device_revoked', request.remote_addr, device_id)
+        return jsonify({'status': 'revoked', 'id': device_id})
+    return jsonify({'error': 'No such device'}), 404
 
 
 # =============================================================================

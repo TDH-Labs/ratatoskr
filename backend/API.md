@@ -264,23 +264,26 @@ members, **signed by the network key**; members pin the network public key and
 verify every roster they sync. No third party is involved, and the owner is only
 needed when membership *changes* — never for traffic.
 
-**Auth model (no tokens):** management endpoints are **loopback-only** (you
-manage your node from your node). Only the signed `roster` (read) and
-`join-request` (queue) are reachable over the mesh.
+**Auth model:** operational management endpoints accept **either** a loopback
+caller (the local trusted path) **or** a mesh caller (`0200::/7`) that presents a
+valid admin **bearer token** bound to that mesh address — marked *(admin)* below
+(see §12). Two endpoints are open over the mesh — the signed `roster` (read) and
+`join-request` (queue), marked *(mesh)*. Two stay **loopback-only forever** —
+key export/import — so the trust anchor can never be exfiltrated remotely.
 
 - **GET** `/api/network` — status: `role` (`none`/`owner`/`member`), fingerprint,
   members, roster version, enforcement + firewall state, and (owner) pending requests.
-- **POST** `/api/network/create` · `{"name"}` — become owner *(loopback)*.
-- **GET** `/api/network/invite` — owner's invite `{network_id, owner_address, fingerprint}` *(loopback)*.
-- **POST** `/api/network/join` · `{network_id, owner_address, name}` — pin + request to join *(loopback)*.
+- **POST** `/api/network/create` · `{"name"}` — become owner *(admin)*.
+- **GET** `/api/network/invite` — owner's invite `{network_id, owner_address, fingerprint}` *(admin)*.
+- **POST** `/api/network/join` · `{network_id, owner_address, name}` — pin + request to join *(admin)*.
 - **POST** `/api/network/join-request` · `{name, ygg_address, node_key}` — owner queues a request *(mesh)*.
 - **GET** `/api/network/roster` — signed roster for member sync *(mesh)*.
-- **POST** `/api/network/approve|deny|revoke` · `{node_key}` — owner manages membership *(loopback)*.
-- **POST** `/api/network/sync` — member pulls + verifies the roster, reapplies firewall *(loopback)*.
-- **POST** `/api/network/enforcement` · `{enabled}` — toggle the membership firewall (immediate).
-- **POST** `/api/network/private-mode` · `{enabled}` — closed-enclave peering lock (applies on restart).
+- **POST** `/api/network/approve|deny|revoke` · `{node_key}` — owner manages membership *(admin)*.
+- **POST** `/api/network/sync` — member pulls + verifies the roster, reapplies firewall *(admin)*.
+- **POST** `/api/network/enforcement` · `{enabled}` — toggle the membership firewall (immediate) *(admin)*.
+- **POST** `/api/network/private-mode` · `{enabled}` — closed-enclave peering lock (applies on restart) *(admin)*.
 - **GET** `/api/network/export-key` / **POST** `/api/network/import-key` — owner-key backup / co-admin *(loopback)*.
-- **POST** `/api/network/leave` — leave and tear down enforcement *(loopback)*.
+- **POST** `/api/network/leave` — leave and tear down enforcement *(admin)*.
 
 **Enforcement** installs a default-deny chain on the Yggdrasil interface
 allowing only member addresses (plus established/ICMPv6/Commander-port). When
@@ -288,6 +291,34 @@ enforcement is on, the exit-node gateway is also scoped to members. **Private
 mode** additionally drops public peers and sets `AllowedPublicKeys` to member
 keys. Secrets note: the network private key lives only on owner/admin devices
 (chmod 600, gitignored) and is never logged.
+
+### 12. Remote-Admin Devices
+
+Pair a device (e.g. a phone) to drive the *(admin)* endpoints **over the mesh**.
+A request is honored only under two independent factors, enforced together:
+
+1. **Network identity** — it must originate from a Yggdrasil address (`0200::/7`)
+   bound to an admin record. Yggdrasil addresses are self-certifying and, for a
+   TCP connection, unspoofable, so this authenticates the calling device's key.
+2. **Bearer proof** — `Authorization: Bearer rk_…`, a 256-bit token minted at
+   pairing and bound to that mesh address. Stored only as a salted SHA-256.
+
+A stolen token is useless without also controlling the enrolled node's Yggdrasil
+key. Enrollment/revocation are **loopback-only** (you authorize a device by being
+at the node once); tokens are per-node and never leave its config volume.
+
+- **GET** `/api/admin/devices` — list paired devices (never returns tokens) *(loopback)*.
+- **POST** `/api/admin/devices` · `{name, address?}` — authorize a device *(loopback)*.
+  Returns the **token once**, plus a `pairing_qr` (data URI) and `base_url`. With
+  `address` the token binds immediately; without it, **claim-on-first-use** within
+  10 minutes (the first mesh address to use it is pinned).
+- **DELETE** `/api/admin/devices/<id>` — revoke a device, immediately and locally *(loopback)*.
+
+Tokens carry an optional expiry (default 90 days). Admin actions over the mesh
+are appended to an audit log (`COMMANDER_AUDIT`). Transport note: over `ygg0`
+Yggdrasil already provides E2E encryption + authenticated addressing, so the
+bearer token is confidential in transit and management is never served to
+non-mesh, non-loopback callers.
 
 ---
 

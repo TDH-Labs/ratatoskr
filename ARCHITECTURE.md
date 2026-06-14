@@ -77,6 +77,7 @@ Both containers run with host networking; the `app` is reachable on
 | `backend/devices.py` | Device book ("My Devices"): named address book, ICMPv6 reachability, hosts export. |
 | `backend/network.py` | Membership: network key, signed roster, join/approve/revoke, owner key backup/import. |
 | `backend/firewall.py` | Membership enforcement: default-deny `ygg0` chain scoped to member addresses. |
+| `backend/admins.py` | Remote-admin device tokens: mint/verify/revoke address-bound bearer tokens, audit log. |
 
 ### Admin socket protocol
 
@@ -104,6 +105,8 @@ store, cache, or message broker.
 | `commander-devices.json` | Device book entries (name → Yggdrasil address). |
 | `commander-network.json` | Membership state: role, network key (owner only), signed roster, pending requests, enforcement/private flags. |
 | `commander-state.json` | Exit-node + client-exit runtime state. |
+| `commander-admins.json` | Remote-admin devices: per-token salted hash, bound mesh address, expiry. `chmod 600`. |
+| `commander-audit.log` | Append-only JSON lines of admin actions (who/source/when). |
 
 > The on-disk identifiers retain the project's internal `commander-*` prefix;
 > they are implementation details independent of the product name.
@@ -143,13 +146,30 @@ The headline feature: a sovereign "network with an owner".
 - **Resilience:** the network key can be exported and imported by a second
   device (co-owner), so losing the first device doesn't orphan the network.
 
-### Authentication without tokens
+### Authentication: local-or-mesh-admin
 
-Management endpoints (`create`, `approve`, `revoke`, `enforcement`,
-`private-mode`, key export/import, `sync`) are **loopback-only**: you administer
-a node *from* that node. Only two endpoints are reachable over the mesh — the
-signed `roster` (read) and the `join-request` queue — so exposing the port does
-not expose control.
+The local trusted path needs no token: a **loopback** caller administers the node
+*from* that node. Beyond loopback, operational endpoints (`create`, `approve`,
+`revoke`, `enforcement`, `private-mode`, `sync`, `leave`, …) also accept a
+**remote admin** over the mesh, gated by two independent factors enforced
+together (`admins.py`, `require_admin`):
+
+1. **Network identity** — the request must originate from a Yggdrasil address
+   (`0200::/7`) bound to an admin record. Yggdrasil addresses are self-certifying
+   and, for TCP, unspoofable, so this authenticates the caller's node key for
+   free; it also guarantees the request actually arrived over the encrypted mesh,
+   never cleartext LAN.
+2. **Bearer proof** — a 256-bit token (`Authorization: Bearer rk_…`), minted at
+   pairing and bound to that mesh address, stored only as a salted SHA-256.
+
+A stolen token is inert without also controlling the enrolled node's Yggdrasil
+key; a compromised *member* node without the token cannot administer. Enrollment
+and revocation are **loopback-only** (you authorize a device by being at the node
+once), tokens are per-node, and revocation is immediate and local. Two endpoints
+stay open over the mesh as before — the signed `roster` (read) and `join-request`
+(queue); and **key export/import stay loopback-only forever**, so the trust
+anchor can never be exfiltrated remotely and remote admins can operate the
+network but never mint new admins. See `backend/API.md` §12.
 
 ---
 
@@ -224,6 +244,7 @@ name resolution.
 ├── backend/
 │   ├── app.py                  # Flask API + static serving + admin socket
 │   ├── network.py              # Membership: keys, signed roster, join/approve
+│   ├── admins.py               # Remote-admin device tokens (mesh management)
 │   ├── firewall.py             # Membership enforcement (ygg0 default-deny)
 │   ├── exit_node.py            # Exit gateway + client-side exit routing
 │   ├── devices.py              # Device book + reachability + hosts export
@@ -243,8 +264,9 @@ name resolution.
 
 - **Linux host required** (host networking, `tun`, `ip6tables`).
 - **IPv6-only** exit (no NAT64/IPv4 egress).
-- **No app-layer auth beyond loopback** for management; remote management would
-  require an explicit auth mechanism.
+- **Remote management** is gated by address-bound bearer tokens over the mesh
+  (`admins.py`); this is per-node (no fleet-wide admin yet) and relies on
+  Yggdrasil for transport security rather than terminating TLS itself.
 - **Not accredited / not FIPS-validated** — unsuitable as-is for regulated
   (e.g. defense) deployments without significant additional work.
 - Live multi-node behavior (cross-node sync, firewall/peering effects) should be

@@ -139,24 +139,57 @@ export interface ApiError {
 // API CLIENT
 // =============================================================================
 
-const API_BASE = '/api';
+// By default the UI talks to the same origin that served it (the node's own
+// loopback/LAN address). A remote-control client (e.g. a phone) can instead
+// point at a node over the mesh by storing a base URL + bearer token; see
+// getRemoteConfig / setRemoteConfig below.
+const REMOTE_BASE_KEY = 'ratatoskr.remote.baseUrl';
+const REMOTE_TOKEN_KEY = 'ratatoskr.remote.token';
+
+export interface RemoteConfig {
+  baseUrl: string; // '' means same-origin (the local node)
+  token: string;
+}
+
+export function getRemoteConfig(): RemoteConfig {
+  if (typeof window === 'undefined') return { baseUrl: '', token: '' };
+  return {
+    baseUrl: window.localStorage.getItem(REMOTE_BASE_KEY) || '',
+    token: window.localStorage.getItem(REMOTE_TOKEN_KEY) || '',
+  };
+}
+
+export function setRemoteConfig(baseUrl: string, token: string): void {
+  if (typeof window === 'undefined') return;
+  const base = (baseUrl || '').trim().replace(/\/+$/, '');
+  if (base) window.localStorage.setItem(REMOTE_BASE_KEY, base);
+  else window.localStorage.removeItem(REMOTE_BASE_KEY);
+  if (token) window.localStorage.setItem(REMOTE_TOKEN_KEY, token);
+  else window.localStorage.removeItem(REMOTE_TOKEN_KEY);
+}
 
 /**
- * Generic fetch wrapper with error handling and TypeScript support
+ * Generic fetch wrapper with error handling and TypeScript support.
+ * Routes to the configured remote node (with its bearer token) when set,
+ * otherwise to the same-origin local node.
  */
 export async function fetchAPI<T>(
   endpoint: string,
   options?: RequestInit
 ): Promise<T> {
-  const url = `${API_BASE}${endpoint}`;
-  
+  const { baseUrl, token } = getRemoteConfig();
+  const url = `${baseUrl}/api${endpoint}`;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options?.headers as Record<string, string> | undefined),
+  };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
   try {
     const response = await fetch(url, {
-      headers: {
-        'Content-Type': 'application/json',
-        ...options?.headers,
-      },
       ...options,
+      headers,
     });
     
     const data = await response.json();
@@ -409,6 +442,55 @@ export async function setPrivateMode(
 
 export async function leaveNetwork(): Promise<{ role: string }> {
   return fetchAPI('/network/leave', { method: 'POST' });
+}
+
+// =============================================================================
+// REMOTE-ADMIN DEVICES (pair a phone to manage this node over the mesh)
+// =============================================================================
+
+export interface AdminDevice {
+  id: string;
+  name: string;
+  bound_address: string | null;
+  claimed: boolean;
+  created: string | null;
+  last_seen: string | null;
+  expires: string | null;
+}
+
+export interface AdminDeviceCreated {
+  device: AdminDevice;
+  token: string;
+  base_url: string;
+  pairing_qr: string | null; // Base64 data URI, or null if address unknown
+  note: string;
+}
+
+/** List paired admin devices (loopback only; never returns tokens). */
+export async function listAdminDevices(): Promise<{ devices: AdminDevice[] }> {
+  return fetchAPI<{ devices: AdminDevice[] }>('/admin/devices');
+}
+
+/**
+ * Authorize a new remote-admin device (loopback only). Returns the token once.
+ * If `address` (the device's Yggdrasil address) is given the token is bound to
+ * it immediately; otherwise it is claim-on-first-use.
+ */
+export async function addAdminDevice(
+  name: string,
+  address?: string
+): Promise<AdminDeviceCreated> {
+  return fetchAPI<AdminDeviceCreated>('/admin/devices', {
+    method: 'POST',
+    body: JSON.stringify(address ? { name, address } : { name }),
+  });
+}
+
+/** Revoke a paired admin device (loopback only; immediate). */
+export async function revokeAdminDevice(
+  id: string
+): Promise<{ status: string; id: string }> {
+  return fetchAPI(`/admin/devices/${id}`, { method: 'DELETE' });
 }
 
 // =============================================================================

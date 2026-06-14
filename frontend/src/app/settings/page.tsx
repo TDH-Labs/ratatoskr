@@ -10,6 +10,7 @@ import {
   X
 } from 'lucide-react';
 import { setExitNode, getExitNode } from '@/lib/api';
+import AdminDevices from '@/components/AdminDevices';
 
 export default function SettingsPage() {
   const [exitNodeEnabled, setExitNodeEnabled] = useState(false);
@@ -212,12 +213,8 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        {/* Additional Settings Placeholder */}
-        <div className="mt-6 bg-white border border-slate-200 rounded-lg p-12 text-center">
-          <p className="text-slate-400 text-lg">
-            Additional configuration options coming soon
-          </p>
-        </div>
+        {/* Remote admin devices (pair a phone to manage this node over the mesh) */}
+        <AdminDevices />
       </div>
     </div>
   );

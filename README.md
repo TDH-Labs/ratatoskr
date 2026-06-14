@@ -55,9 +55,18 @@ responses, so live mesh state is always fresh).
 
 To reach a node from your phone, the phone must be able to talk to it — either
 on the same LAN, or by running Yggdrasil on the phone and browsing to the node's
-mesh address. A thin **remote-control client** that drives a node over the mesh
-is on the roadmap; it requires adding app-layer authentication, since management
-endpoints are loopback-only today (see `ARCHITECTURE.md`).
+mesh address.
+
+#### Remote management over the mesh
+
+Management used to be loopback-only. You can now **pair a device** to administer
+a node remotely: on the node's own UI, go to **Settings → Remote Admin Devices**,
+authorize a device (optionally bound to its Yggdrasil address), and copy the
+token / scan the pairing QR. The client then drives the node over the mesh with
+an `Authorization: Bearer` token that's bound to its mesh address — so a leaked
+token is useless without also controlling that device's Yggdrasil key. Enrollment
+and revocation stay on the node itself, and the network key can never be exported
+remotely. Details in [`backend/API.md`](backend/API.md) §12 and `ARCHITECTURE.md`.
 
 ### Architecture
 
@@ -194,7 +203,8 @@ docker-compose down
 - [x] Membership enforcement (default-deny firewall scoped to members)
 - [x] Private-network mode (closed enclave: drop public peers, member-locked peering)
 - [x] Installable PWA (manifest + service worker, mobile bottom-tab nav, offline shell)
-- [ ] Remote-control client (drive a node's UI over the mesh — needs app-layer auth)
+- [x] Remote-admin auth (address-bound bearer tokens; pair a phone to manage a node over the mesh)
+- [ ] Remote-control client UX (full mobile flow on top of the remote-admin API)
 - [ ] Network topology visualization
 - [ ] WebSocket real-time updates
 - [ ] IPv4 (NAT64) exit support

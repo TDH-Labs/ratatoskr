@@ -16,6 +16,7 @@ import exit_node
 import devices
 import network
 import firewall
+import admins
 
 
 # =============================================================================
@@ -479,6 +480,15 @@ def _net_state():
             os.unlink(fd.name)
 
 
+@contextlib.contextmanager
+def _admin_state():
+    """Run with isolated, temporary admin-token + audit state files."""
+    with tempfile.TemporaryDirectory() as d:
+        with patch('admins.STATE_FILE', os.path.join(d, 'admins.json')), \
+             patch('admins.AUDIT_FILE', os.path.join(d, 'audit.log')):
+            yield d
+
+
 class TestNetworkMembership:
     def test_create_makes_owner_with_signed_roster(self):
         with _net_state():
@@ -593,11 +603,29 @@ class TestNetworkEndpoints:
         app.app.config['TESTING'] = True
         self.client = app.app.test_client()
 
-    def test_management_endpoint_is_loopback_only(self):
-        # A caller from a mesh address must be refused.
+    def test_management_endpoint_rejects_mesh_caller_without_token(self):
+        # A mesh caller with no admin token is refused (401, not honored).
+        with _admin_state():
+            resp = self.client.post('/api/network/create', json={'name': 'x'},
+                                    environ_base={'REMOTE_ADDR': '200:2222::2'})
+            assert resp.status_code == 401
+
+    def test_management_endpoint_rejects_non_mesh_caller(self):
+        # A non-loopback, non-mesh (e.g. LAN) caller is refused outright (403),
+        # even if they were to present a token: management is never served off
+        # the mesh.
         resp = self.client.post('/api/network/create', json={'name': 'x'},
-                                environ_base={'REMOTE_ADDR': '200:2222::2'})
+                                environ_base={'REMOTE_ADDR': '192.168.1.50'})
         assert resp.status_code == 403
+
+    def test_key_export_stays_loopback_only(self):
+        # The trust anchor is never reachable off loopback, token or not.
+        with _admin_state():
+            rec, token = admins.add_device('phone', bound_address='200:2222::2')
+            resp = self.client.get('/api/network/export-key',
+                                   headers={'Authorization': f'Bearer {token}'},
+                                   environ_base={'REMOTE_ADDR': '200:2222::2'})
+            assert resp.status_code == 403
 
     def test_join_request_is_mesh_reachable(self):
         # Mesh-reachable endpoint should not be blocked by the loopback guard
@@ -669,3 +697,124 @@ class TestStaticAndPWAServing:
                 resp = self.client.get('/peers')
                 assert resp.status_code == 200
                 assert b'Ratatoskr' in resp.data
+
+
+class TestAdminTokens:
+    """Unit tests for the admins module (token lifecycle + verification)."""
+
+    def test_add_returns_token_once_and_stores_only_hash(self):
+        with _admin_state():
+            rec, token = admins.add_device('phone', bound_address='200:2222::2')
+            assert token.startswith('rk_')
+            assert rec['bound_address'] == '200:2222::2'
+            # Stored state must not contain the plaintext token.
+            stored = admins.load_state()['admins'][0]
+            assert 'token' not in stored
+            assert stored['token_sha256'] != token
+
+    def test_verify_accepts_bound_address_only(self):
+        with _admin_state():
+            _, token = admins.add_device('phone', bound_address='200:2222::2')
+            assert admins.verify(token, '200:2222::2') is not None
+            # Same token from a different mesh address is rejected.
+            assert admins.verify(token, '200:3333::3') is None
+
+    def test_verify_rejects_wrong_and_empty_token(self):
+        with _admin_state():
+            admins.add_device('phone', bound_address='200:2222::2')
+            assert admins.verify('rk_nope', '200:2222::2') is None
+            assert admins.verify('', '200:2222::2') is None
+
+    def test_claim_on_first_use_binds_then_enforces(self):
+        with _admin_state():
+            _, token = admins.add_device('phone', bound_address=None)
+            # First use from a mesh address claims (binds) the token.
+            assert admins.verify(token, '200:4444::4') is not None
+            assert admins.load_state()['admins'][0]['bound_address'] == '200:4444::4'
+            # Now it is pinned: a different address is rejected.
+            assert admins.verify(token, '200:5555::5') is None
+
+    def test_expired_token_rejected(self):
+        with _admin_state():
+            _, token = admins.add_device('phone', bound_address='200:2222::2',
+                                         ttl_days=0)
+            # Force an already-past expiry.
+            state = admins.load_state()
+            state['admins'][0]['expires'] = '2000-01-01T00:00:00+00:00'
+            admins.save_state(state)
+            assert admins.verify(token, '200:2222::2') is None
+
+    def test_revoke_is_immediate(self):
+        with _admin_state():
+            rec, token = admins.add_device('phone', bound_address='200:2222::2')
+            assert admins.verify(token, '200:2222::2') is not None
+            assert admins.revoke_device(rec['id']) is True
+            assert admins.verify(token, '200:2222::2') is None
+            assert admins.revoke_device(rec['id']) is False  # already gone
+
+
+class TestAdminEndpoints:
+    """Integration tests for the require_admin gate + admin-device endpoints."""
+
+    def setup_method(self):
+        app.app.config['TESTING'] = True
+        self.client = app.app.test_client()
+
+    def test_enrollment_is_loopback_only(self):
+        with _admin_state():
+            resp = self.client.post('/api/admin/devices', json={'name': 'x'},
+                                    environ_base={'REMOTE_ADDR': '200:2222::2'})
+            assert resp.status_code == 403
+
+    def test_enroll_then_admin_over_mesh(self):
+        with _admin_state(), _net_state():
+            # Owner enrolls a phone locally (loopback), bound to its address.
+            resp = self.client.post('/api/admin/devices',
+                                    json={'name': 'phone', 'address': '200:2222::2'})
+            assert resp.status_code == 201
+            body = resp.get_json()
+            token = body['token']
+            assert token.startswith('rk_')
+            assert body['device']['claimed'] is True
+
+            # The phone drives an operational endpoint over the mesh with the token.
+            with patch('app.YggdrasilSocket') as mock_cls:
+                mock_cls.return_value.send_command.return_value = {
+                    'address': '200:1111::1', 'key': 'aabb'}
+                resp = self.client.post(
+                    '/api/network/create', json={'name': 'owner'},
+                    headers={'Authorization': f'Bearer {token}'},
+                    environ_base={'REMOTE_ADDR': '200:2222::2'})
+                assert resp.status_code == 201
+
+    def test_admin_token_rejected_from_other_address(self):
+        with _admin_state(), _net_state():
+            resp = self.client.post('/api/admin/devices',
+                                    json={'name': 'phone', 'address': '200:2222::2'})
+            token = resp.get_json()['token']
+            # Valid token, but presented from a different mesh address -> 401.
+            resp = self.client.post(
+                '/api/network/enforcement', json={'enabled': False},
+                headers={'Authorization': f'Bearer {token}'},
+                environ_base={'REMOTE_ADDR': '200:9999::9'})
+            assert resp.status_code == 401
+
+    def test_list_never_leaks_token(self):
+        with _admin_state():
+            self.client.post('/api/admin/devices',
+                             json={'name': 'phone', 'address': '200:2222::2'})
+            resp = self.client.get('/api/admin/devices')
+            assert resp.status_code == 200
+            devs = resp.get_json()['devices']
+            assert len(devs) == 1
+            assert 'token' not in devs[0] and 'token_sha256' not in devs[0]
+
+    def test_revoke_endpoint(self):
+        with _admin_state():
+            rec = self.client.post('/api/admin/devices',
+                                   json={'name': 'phone', 'address': '200:2222::2'}
+                                   ).get_json()['device']
+            resp = self.client.delete(f'/api/admin/devices/{rec["id"]}')
+            assert resp.status_code == 200
+            resp = self.client.delete(f'/api/admin/devices/{rec["id"]}')
+            assert resp.status_code == 404
