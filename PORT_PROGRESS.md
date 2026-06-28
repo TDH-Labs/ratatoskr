@@ -34,6 +34,26 @@ the first unchecked phase, and only checks a box when that phase's GATE is green
 6. End the iteration. Always leave the tree compiling and **pushed** (ephemeral
    container). Do not start the next phase in the same iteration.
 
+## Gate (run every phase)
+Each phase has its own phase-specific GATE (below). On top of that, two layers
+run every phase:
+
+1. **Standing gate — `scripts/gate.sh`** (committed, portable, the only hard
+   gate): `gofmt -l` clean · `go build` · `go vet` · `go test` · `govulncheck`
+   (pinned `@v1.5.0`) · `staticcheck` (pinned `@v0.7.0`). All must be green.
+   The Go toolchain is pinned to `go1.26.4` in `go.mod` so the stdlib is patched
+   against the advisories govulncheck would otherwise flag.
+2. **VibeHard security layer (out-of-band, dev box only):** semgrep / gitleaks /
+   trivy via VibeHard's `runSast`/`runSecrets`/`runDepVuln`, **scoped to the Go
+   packages** (`go.mod` + `cmd/` + `internal/`), not the whole repo — scanning
+   the repo root just re-surfaces the pre-existing Python/Next debt. Not wired
+   into `scripts/gate.sh` because it needs Docker + a local VibeHard checkout
+   that CI lacks. Run it when touching crypto/auth/firewall (Phases 3, 4, 7).
+   As of Phase 1 the scoped scan is clean except one accepted finding: the
+   management server listens over plain HTTP (`server.go`), at parity with the
+   Python backend — transport is secured by the Yggdrasil mesh, so adding TLS
+   would *break* parity, not improve it.
+
 ## Phases
 
 - [x] **0. Scaffold** — Go module, `cmd/ratatoskrd`, `internal/{...}` layout, config
