@@ -120,11 +120,19 @@ run every phase:
   reachability is tested deterministically with a fake. Python shells out to
   `ping -6`; the Go port sends echo requests directly (no subprocess).
 
-- [ ] **7. Remote-admin tokens** (`admins`): salted SHA-256, address binding,
+- [x] **7. Remote-admin tokens** (`admins`): salted SHA-256, address binding,
   claim-on-first-use window, expiry, audit log; `require_admin` (loopback OR
   mesh+token) + `local_only` exactly as in Python; `/api/admin/devices` CRUD.
   **GATE:** port the Python admin tests 1:1 and pass them (mesh-without-token 401,
   non-mesh 403, export-key stays loopback-only, enroll→admin-over-mesh works).
+  _Notes:_ `internal/admins` stores only a salted SHA-256 (constant-time verify),
+  256-bit `rk_` tokens, claim-on-first-use binding + 90d expiry, append-only
+  audit. `requireAdmin`/`localOnly` middleware (server/auth.go) gate routes by
+  `RemoteAddr`. Wired the endpoints the gate exercises — `/api/admin/devices`
+  CRUD and `/api/network` {status, create, enforcement, export-key,
+  join-request}; the remaining network routes (invite/join/roster/approve/deny/
+  revoke/sync/private-mode/import-key/leave) are Phase 8. All 12 admin tests
+  ported 1:1 and passing.
 
 - [ ] **8. Full wiring + contract parity** — every remaining endpoint.
   **GATE:** a contract-test harness exercises every route and asserts shape/status

@@ -16,6 +16,14 @@ type Config struct {
 	PublicAddress    string
 	ListenAddr       string
 	BackendVersion   string
+
+	// State files (credentials/membership/devices), mirroring the Python
+	// COMMANDER_* env vars.
+	NetworkStateFile string // commander-network.json (holds the network key)
+	AdminsStateFile  string // commander-admins.json (salted token hashes)
+	AuditFile        string // commander-audit.log
+	DevicesFile      string // commander-devices.json
+	StateFile        string // commander-state.json (exit-node/client-exit)
 }
 
 // execDir returns the directory containing the running binary, used to find
@@ -40,6 +48,12 @@ func Load() Config {
 		PublicAddress:    os.Getenv("PUBLIC_ADDRESS"),
 		ListenAddr:       envOr("LISTEN_ADDR", ":8080"),
 		BackendVersion:   "0.5.0",
+
+		NetworkStateFile: envOr("COMMANDER_NETWORK", "/etc/yggdrasil/commander-network.json"),
+		AdminsStateFile:  envOr("COMMANDER_ADMINS", "/etc/yggdrasil/commander-admins.json"),
+		AuditFile:        envOr("COMMANDER_AUDIT", "/etc/yggdrasil/commander-audit.log"),
+		DevicesFile:      envOr("COMMANDER_DEVICES", "/etc/yggdrasil/commander-devices.json"),
+		StateFile:        envOr("COMMANDER_STATE", "/etc/yggdrasil/commander-state.json"),
 	}
 }
 

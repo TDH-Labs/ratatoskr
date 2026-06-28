@@ -33,6 +33,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/peers", s.handleRemovePeer)
 	s.mux.HandleFunc("POST /api/bootstrap", s.handleBootstrap)
 
+	// Network membership: status + join-request are open/mesh-reachable;
+	// create/enforcement require admin; export-key is loopback-only.
+	s.mux.HandleFunc("GET /api/network", s.handleNetworkStatus)
+	s.mux.HandleFunc("POST /api/network/create", s.requireAdmin(s.handleNetworkCreate))
+	s.mux.HandleFunc("POST /api/network/enforcement", s.requireAdmin(s.handleNetworkEnforcement))
+	s.mux.HandleFunc("POST /api/network/join-request", s.handleNetworkJoinRequest)
+	s.mux.HandleFunc("GET /api/network/export-key", s.localOnly(s.handleNetworkExportKey))
+
+	// Remote-admin devices: enrollment/listing/revocation are loopback-only.
+	s.mux.HandleFunc("GET /api/admin/devices", s.localOnly(s.handleAdminList))
+	s.mux.HandleFunc("POST /api/admin/devices", s.localOnly(s.handleAdminAdd))
+	s.mux.HandleFunc("DELETE /api/admin/devices/{id}", s.localOnly(s.handleAdminRevoke))
+
 	// All non-/api paths are served from the static frontend build.
 	s.mux.Handle("/", s.staticHandler())
 }
