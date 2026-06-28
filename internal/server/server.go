@@ -41,10 +41,33 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/network/join-request", s.handleNetworkJoinRequest)
 	s.mux.HandleFunc("GET /api/network/export-key", s.localOnly(s.handleNetworkExportKey))
 
+	s.mux.HandleFunc("GET /api/network/invite", s.requireAdmin(s.handleNetworkInvite))
+	s.mux.HandleFunc("POST /api/network/join", s.requireAdmin(s.handleNetworkJoin))
+	s.mux.HandleFunc("GET /api/network/roster", s.handleNetworkRoster)
+	s.mux.HandleFunc("POST /api/network/approve", s.requireAdmin(s.handleNetworkApprove))
+	s.mux.HandleFunc("POST /api/network/deny", s.requireAdmin(s.handleNetworkDeny))
+	s.mux.HandleFunc("POST /api/network/revoke", s.requireAdmin(s.handleNetworkRevoke))
+	s.mux.HandleFunc("POST /api/network/sync", s.requireAdmin(s.handleNetworkSync))
+	s.mux.HandleFunc("POST /api/network/private-mode", s.requireAdmin(s.handleNetworkPrivateMode))
+	s.mux.HandleFunc("POST /api/network/import-key", s.localOnly(s.handleNetworkImportKey))
+	s.mux.HandleFunc("POST /api/network/leave", s.requireAdmin(s.handleNetworkLeave))
+
 	// Remote-admin devices: enrollment/listing/revocation are loopback-only.
 	s.mux.HandleFunc("GET /api/admin/devices", s.localOnly(s.handleAdminList))
 	s.mux.HandleFunc("POST /api/admin/devices", s.localOnly(s.handleAdminAdd))
 	s.mux.HandleFunc("DELETE /api/admin/devices/{id}", s.localOnly(s.handleAdminRevoke))
+
+	// Peering invite, exit-node gateway, device book, client-exit routing.
+	s.mux.HandleFunc("GET /api/invite", s.handleInvite)
+	s.mux.HandleFunc("GET /api/exit-node", s.handleExitNodeStatus)
+	s.mux.HandleFunc("POST /api/exit-node", s.handleExitNodeSet)
+	s.mux.HandleFunc("GET /api/client-exit", s.handleClientExitStatus)
+	s.mux.HandleFunc("POST /api/client-exit", s.handleClientExitSet)
+	s.mux.HandleFunc("GET /api/devices", s.handleDevicesList)
+	s.mux.HandleFunc("POST /api/devices", s.handleDevicesAdd)
+	s.mux.HandleFunc("PUT /api/devices", s.handleDevicesUpdate)
+	s.mux.HandleFunc("DELETE /api/devices", s.handleDevicesRemove)
+	s.mux.HandleFunc("GET /api/devices/hosts", s.handleDevicesHosts)
 
 	// All non-/api paths are served from the static frontend build.
 	s.mux.Handle("/", s.staticHandler())

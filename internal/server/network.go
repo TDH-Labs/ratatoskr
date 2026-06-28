@@ -104,9 +104,13 @@ func (s *Server) handleNetworkExportKey(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, exported)
 }
 
-// reapplyEnforcement refreshes the membership firewall from current state. The
-// owner's own address is always included so it never locks itself out.
+// reapplyEnforcement refreshes the membership firewall from current state, but
+// only when enforcement is on (mirroring Python). The owner's own address is
+// always included so it never locks itself out.
 func (s *Server) reapplyEnforcement(state map[string]any) error {
+	if !boolVal(state["enforcement"]) {
+		return nil
+	}
 	members := network.MemberAddresses(state)
 	if self, ok := state["self"].(map[string]any); ok {
 		if addr, _ := self["ygg_address"].(string); addr != "" {
