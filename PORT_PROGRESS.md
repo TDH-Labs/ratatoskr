@@ -231,7 +231,18 @@ ping. Standing gate `scripts/gate.sh` (gofmt, build, GOOS=linux build, vet, test
 govulncheck, staticcheck; toolchain pinned `go1.26.4`) is green, supplemented by
 out-of-band VibeHard sast/secrets/depvuln scans on the security-sensitive phases.
 
-_Remaining runtime validation (needs a Linux host w/ NET_ADMIN/NET_RAW + a live
-Yggdrasil node):_ firewall rule installation, exit-node NAT/routing, and ICMPv6
-reachability are unit-tested at the model/logic layer and compile-verified for
-linux, but their live kernel effects haven't been exercised on the macOS dev box._
+**Live Linux validation (2026-06-28).** The Linux-only paths were exercised
+against a real kernel in a privileged container (`docker run --rm --privileged
+... golang:1.26 go test -tags integration -run Live ./...`) and all pass:
+- `internal/firewall` — `Apply` installs the nftables membership table (6 rules
+  for 2 members), re-apply is idempotent (no doubling), `Status` reports
+  enforced, `Clear` removes the table (and is itself idempotent).
+- `internal/exitnode` — `Enable` writes the IPv6-forwarding sysctl and installs
+  the NAT table; `Disable` removes it; `UseExitNode`/`ClearExitNode` add and
+  remove a netlink route over a dummy `ygg0`.
+- `internal/devices` — the raw ICMPv6 pinger reaches `::1` and reports a discard
+  prefix offline.
+
+The live tests live behind `//go:build linux && integration` (excluded from the
+default gate). _Still pending:_ an end-to-end run against a real Yggdrasil node
+on a deployed Linux host (mesh addressing, real `ygg0`), and merge to `main`.
