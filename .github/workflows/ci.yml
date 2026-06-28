@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  gate:
+    name: Gate (fmt, build, vet, test, govulncheck, staticcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.4"
+          check-latest: true
+      - name: Run standing gate
+        run: ./scripts/gate.sh
+
+  integration:
+    name: Live Linux integration (nftables / netlink / ICMPv6)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.4"
+          check-latest: true
+      # The firewall/exit-node/device tests drive real nftables, netlink, and
+      # raw ICMPv6 sockets, so they need NET_ADMIN/NET_RAW — run them as root.
+      - name: Run live integration tests
+        run: sudo -E env "PATH=$PATH" go test -tags integration -run Live -v ./internal/firewall/ ./internal/exitnode/ ./internal/devices/
+
+  docker:
+    name: Cutover image builds + boots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t ratatoskr:ci .
+      - name: Boot + smoke-test
+        run: |
+          docker run -d --name smoke -p 18080:8080 ratatoskr:ci
+          for i in $(seq 1 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:18080/api/status && break || sleep 1
+          done
+          curl -fsS http://127.0.0.1:18080/api/status | grep -q '"status":"ok"'
+          curl -fsS -o /dev/null -w '%{content_type}' http://127.0.0.1:18080/manifest.webmanifest | grep -q manifest
+          curl -fsS -o /dev/null http://127.0.0.1:18080/api/network
+          docker rm -f smoke
