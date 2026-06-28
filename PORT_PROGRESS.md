@@ -80,10 +80,20 @@ run every phase:
   and a Go-signed roster verifies via a Python check; reads an existing
   `commander-network.json`.
 
-- [ ] **4. Firewall** (`firewall`): default-deny `ygg0` membership chain via
+- [x] **4. Firewall** (`firewall`): default-deny `ygg0` membership chain via
   netlink/nft (not shelling out).
   **GATE:** tests assert the intended rule set is built/torn-down; owner
   self-address always allowed; idempotent.
+  _Decisions:_ the Python backend shells out to `ip6tables`; the Go port drives
+  **nftables over netlink** (`github.com/google/nftables`, no subprocess) — same
+  default-deny semantics, modern API, as the phase requires. The rule set is
+  computed by a pure `BuildRuleSet` (fully unit-tested cross-platform: order,
+  self-always-allowed, idempotency, dedup); the netlink applier is
+  `//go:build linux` (`apply_linux.go`) with a non-Linux stub, **compile-verified
+  via `GOOS=linux go build`** (now part of `scripts/gate.sh`). _Runtime caveat:_
+  live rule installation needs a Linux host with `NET_ADMIN` + root and is not
+  exercised on the macOS dev box. Bumped `golang.org/x/net`→v0.55.0 /
+  `x/sys`→v0.45.0 (pulled transitively by netlink) to clear trivy HIGH CVEs.
 
 - [ ] **5. Exit node + client-exit routing** (sysctl forwarding, NATv6, routes via
   netlink).
