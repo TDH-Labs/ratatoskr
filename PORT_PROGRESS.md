@@ -49,10 +49,12 @@ run every phase:
    the repo root just re-surfaces the pre-existing Python/Next debt. Not wired
    into `scripts/gate.sh` because it needs Docker + a local VibeHard checkout
    that CI lacks. Run it when touching crypto/auth/firewall (Phases 3, 4, 7).
-   As of Phase 1 the scoped scan is clean except one accepted finding: the
-   management server listens over plain HTTP (`server.go`), at parity with the
-   Python backend — transport is secured by the Yggdrasil mesh, so adding TLS
-   would *break* parity, not improve it.
+   As of Phase 3 the scoped scan passes (0 blocking) with two accepted,
+   non-blocking findings: (1) the management server listens over plain HTTP
+   (`server.go`), at parity with the Python backend — transport is secured by the
+   Yggdrasil mesh, so adding TLS would *break* parity; (2) `math/rand` in
+   bootstrap peer selection (`bootstrap.go`), at parity with Python's
+   `random.sample` — it only picks which public peers to dial, nothing secret.
 
 ## Phases
 
@@ -72,7 +74,7 @@ run every phase:
   **GATE:** tests prove `PrivateKey` is never clobbered; peers persist; round-trips
   a Python-written config unchanged.
 
-- [ ] **3. Membership** (`network`): ed25519 (`crypto/ed25519`), canonical-JSON
+- [x] **3. Membership** (`network`): ed25519 (`crypto/ed25519`), canonical-JSON
   roster sign/verify, create/join/approve/deny/revoke, key export/import.
   **GATE:** cross-language test — fixture roster signed by Python verifies in Go,
   and a Go-signed roster verifies via a Python check; reads an existing

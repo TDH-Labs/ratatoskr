@@ -1,0 +1,223 @@
+package network
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+type rosterFixture struct {
+	SeedHex   string         `json:"seed_hex"`
+	NetworkID string         `json:"network_id"`
+	Body      map[string]any `json:"body"`
+	Canonical string         `json:"canonical"`
+	Signature string         `json:"signature"`
+}
+
+func loadFixture(t *testing.T) rosterFixture {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "roster_fixture.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f rosterFixture
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// TestCanonicalMatchesFixture: Go's canonical encoding of the Python-built body
+// is byte-identical to what Python signed.
+func TestCanonicalMatchesFixture(t *testing.T) {
+	f := loadFixture(t)
+	got, err := canonical(f.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != f.Canonical {
+		t.Errorf("canonical mismatch:\n got  %s\n want %s", got, f.Canonical)
+	}
+}
+
+// TestPythonSignatureVerifiesInGo: a roster signed by the Python backend
+// verifies under Go's VerifyRoster.
+func TestPythonSignatureVerifiesInGo(t *testing.T) {
+	f := loadFixture(t)
+	roster := map[string]any{"signature": f.Signature}
+	for k, v := range f.Body {
+		roster[k] = v
+	}
+	if !VerifyRoster(roster, f.NetworkID) {
+		t.Error("Python-signed roster failed to verify in Go")
+	}
+	// Tamper detection: flipping a member field must invalidate it.
+	roster["version"] = float64(999)
+	if VerifyRoster(roster, f.NetworkID) {
+		t.Error("tampered roster verified — signature not actually checked")
+	}
+}
+
+// TestGoSignatureMatchesPython: signing the same body+key in Go yields the exact
+// same signature bytes (ed25519 is deterministic, RFC 8032), which proves a
+// Go-signed roster would verify in Python.
+func TestGoSignatureMatchesPython(t *testing.T) {
+	f := loadFixture(t)
+	signed, err := SignRoster(f.Body, f.SeedHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signed["signature"] != f.Signature {
+		t.Errorf("Go signature != Python signature:\n go     %v\n python %s", signed["signature"], f.Signature)
+	}
+}
+
+// TestReadsExistingCommanderNetwork: load a state file written by the Python
+// backend, and verify its cached roster against the pinned network id.
+func TestReadsExistingCommanderNetwork(t *testing.T) {
+	state := LoadState(filepath.Join("testdata", "commander-network.json"))
+	if role(state) != RoleOwner {
+		t.Fatalf("role = %v, want owner", state["role"])
+	}
+	if !VerifyRoster(asMap(state["roster"]), mstr(state, "network_id")) {
+		t.Error("roster in commander-network.json did not verify")
+	}
+	addrs := MemberAddresses(state)
+	if len(addrs) != 2 || addrs[0] != "200:1111::1" || addrs[1] != "201:2222::2" {
+		t.Errorf("member addresses = %v", addrs)
+	}
+}
+
+// --- state machine ---
+
+func tmpState(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "commander-network.json")
+}
+
+func TestCreateApproveRevokeLifecycle(t *testing.T) {
+	path := tmpState(t)
+
+	state, err := CreateNetwork(path, "Owner", "200:aaaa::1", "ownerkey")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nid := mstr(state, "network_id")
+	if !VerifyRoster(asMap(state["roster"]), nid) {
+		t.Fatal("freshly created roster did not verify")
+	}
+	if v := toInt(asMap(state["roster"])["version"]); v != 1 {
+		t.Errorf("initial version = %d, want 1", v)
+	}
+
+	// Can't create twice.
+	if _, err := CreateNetwork(path, "Owner", "200:aaaa::1", "ownerkey"); err == nil {
+		t.Error("second CreateNetwork should fail")
+	}
+
+	// Join request → approve.
+	if _, err := AddJoinRequest(path, "Phone", "201:bbbb::2", "phonekey"); err != nil {
+		t.Fatal(err)
+	}
+	state, err = Approve(path, "phonekey")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members(state)) != 2 {
+		t.Fatalf("want 2 members after approve, got %d", len(members(state)))
+	}
+	if v := toInt(asMap(state["roster"])["version"]); v != 2 {
+		t.Errorf("version after approve = %d, want 2", v)
+	}
+	if !VerifyRoster(asMap(state["roster"]), nid) {
+		t.Error("roster after approve did not verify")
+	}
+
+	// Owner cannot revoke itself.
+	if _, err := Revoke(path, "ownerkey"); err == nil {
+		t.Error("owner self-revoke should fail")
+	}
+	// Revoke the member.
+	state, err = Revoke(path, "phonekey")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members(state)) != 1 {
+		t.Errorf("want 1 member after revoke, got %d", len(members(state)))
+	}
+	if v := toInt(asMap(state["roster"])["version"]); v != 3 {
+		t.Errorf("version after revoke = %d, want 3", v)
+	}
+}
+
+func TestExportImportRoundTrip(t *testing.T) {
+	ownerPath := tmpState(t)
+	owner, err := CreateNetwork(ownerPath, "Owner", "200:aaaa::1", "ownerkey")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp, err := ExportKey(ownerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Import on a fresh node → same network id, owner role.
+	coPath := tmpState(t)
+	co, err := ImportKey(coPath, mstr(exp, "network_privkey"), "Co", "202:cccc::3", "cokey", asMap(exp["roster"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mstr(co, "network_id") != mstr(owner, "network_id") {
+		t.Error("imported network id != owner network id")
+	}
+	if role(co) != RoleOwner {
+		t.Error("import should yield owner role")
+	}
+	if !VerifyRoster(asMap(co["roster"]), mstr(co, "network_id")) {
+		t.Error("co-owner roster did not verify")
+	}
+}
+
+func TestMemberJoinAndSync(t *testing.T) {
+	// Owner builds a roster including the member.
+	ownerPath := tmpState(t)
+	if _, err := CreateNetwork(ownerPath, "Owner", "200:aaaa::1", "ownerkey"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddJoinRequest(ownerPath, "Phone", "201:bbbb::2", "phonekey"); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := Approve(ownerPath, "phonekey")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nid := mstr(owner, "network_id")
+	roster := asMap(owner["roster"])
+
+	// Member pins the network and syncs the signed roster.
+	memPath := tmpState(t)
+	if _, err := Join(memPath, nid, "200:aaaa::1", "Phone", "201:bbbb::2", "phonekey"); err != nil {
+		t.Fatal(err)
+	}
+	mem, err := ApplySyncedRoster(memPath, roster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if boolOr(mem["joined_pending"], true) {
+		t.Error("member is in the roster; joined_pending should be false")
+	}
+
+	// A forged roster (signed by a different key) must be rejected.
+	forgedPath := tmpState(t)
+	forged, _ := CreateNetwork(forgedPath, "Evil", "200:dead::1", "evilkey")
+	if _, err := ApplySyncedRoster(memPath, asMap(forged["roster"])); err == nil {
+		t.Error("roster signed by a different network key should be rejected")
+	}
+}
+
+func TestFingerprint(t *testing.T) {
+	if got := Fingerprint("ABCDEF0123456789AA"); got != "abcd:ef01:2345:6789" {
+		t.Errorf("Fingerprint = %q", got)
+	}
+}
