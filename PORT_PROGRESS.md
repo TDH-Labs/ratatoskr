@@ -148,11 +148,18 @@ run every phase:
   is now backed by a Go handler; `go test ./...` fully green. (The exit-node POST
   write path is Linux-only, so the harness accepts 200-or-500 there.)
 
-- [ ] **9. Cutover** — multi-stage Dockerfile (Go build + Next build → one static
+- [x] **9. Cutover** — multi-stage Dockerfile (Go build + Next build → one static
   binary serving the export); drop the Python runtime from the image; compose
   still boots.
   **GATE:** image builds; container boots; smoke-curl status/manifest/sw/ a
   management endpoint.
+  _Result:_ new Dockerfile = Node (frontend/out) + `golang:1.26` (static binary)
+  → `gcr.io/distroless/static-debian12` (binary + export + CA certs only). **No
+  Python, iptables, iproute2, or ping** — the Go backend uses nftables/netlink/
+  ICMPv6 syscalls directly. Image **19.8 MB** (was ~150 MB+). Smoke test green:
+  `/api/status` 200, `/manifest.webmanifest` → `application/manifest+json`,
+  `/sw.js` → `text/javascript`, `/api/network` 200, SPA fallback 200. `config`
+  now honors compose's `PORT` env; `docker compose config` validates unchanged.
 
 - [ ] **10. Retire Python backend** — delete `backend/*.py`, requirements; update
   README/ARCHITECTURE/API.md/HANDOFF to describe the Go backend.

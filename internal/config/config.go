@@ -46,7 +46,7 @@ func Load() Config {
 		PublicPeersURL:   envOr("PUBLIC_PEERS_URL", "https://publicpeers.neilalexander.dev/publicnodes.json"),
 		PeerListenPort:   envOr("PEER_LISTEN_PORT", "9001"),
 		PublicAddress:    os.Getenv("PUBLIC_ADDRESS"),
-		ListenAddr:       envOr("LISTEN_ADDR", ":8080"),
+		ListenAddr:       listenAddr(),
 		BackendVersion:   "0.5.0",
 
 		NetworkStateFile: envOr("COMMANDER_NETWORK", "/etc/yggdrasil/commander-network.json"),
@@ -55,6 +55,18 @@ func Load() Config {
 		DevicesFile:      envOr("COMMANDER_DEVICES", "/etc/yggdrasil/commander-devices.json"),
 		StateFile:        envOr("COMMANDER_STATE", "/etc/yggdrasil/commander-state.json"),
 	}
+}
+
+// listenAddr resolves the HTTP listen address: LISTEN_ADDR if set, else ":PORT"
+// (mirroring the Python backend / docker-compose PORT env), else ":8080".
+func listenAddr() string {
+	if v := os.Getenv("LISTEN_ADDR"); v != "" {
+		return v
+	}
+	if p := os.Getenv("PORT"); p != "" {
+		return ":" + p
+	}
+	return ":8080"
 }
 
 func envOr(key, def string) string {
