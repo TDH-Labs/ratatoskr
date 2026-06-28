@@ -161,9 +161,15 @@ run every phase:
   `/sw.js` → `text/javascript`, `/api/network` 200, SPA fallback 200. `config`
   now honors compose's `PORT` env; `docker compose config` validates unchanged.
 
-- [ ] **10. Retire Python backend** — delete `backend/*.py`, requirements; update
+- [x] **10. Retire Python backend** — delete `backend/*.py`, requirements; update
   README/ARCHITECTURE/API.md/HANDOFF to describe the Go backend.
   **GATE:** docs links sane; no Python backend references left; final green.
+  _Result:_ deleted all `backend/*.py` + `requirements.txt` (kept `backend/API.md`
+  as the HTTP contract, updated for Go); rewrote README/ARCHITECTURE/API.md to
+  describe the Go binary, `internal/*` package layout, and the distroless image;
+  scrubbed stale `backend/*.py` provenance comments and Python `.gitignore`
+  patterns. Reference sweep is clean (no flask/app.py/pip/pytest); the only
+  `backend/` links point at the surviving `API.md`; `scripts/gate.sh` green.
 
 ## Stop condition
 When all boxes are checked: push, write a one-paragraph completion summary in the
@@ -208,6 +214,24 @@ _Note anything that stopped an iteration from reaching green._
   9–10).
 
 ## Completion
-_Filled in only when all phases are done._
 
-- (not yet complete)
+**Complete (2026-06-28).** All 11 phases (0–10) are done, gated, and pushed to
+`TDH-Labs/ratatoskr` branch `claude/go-backend-port`. The Ratatoskr backend is
+now a single static Go binary (`cmd/ratatoskrd` + `internal/*`) that serves the
+unchanged Next.js export and the full HTTP API, replacing the Python/Flask
+backend. Every endpoint keeps byte-compatible path/method/status/JSON parity
+with the original (`contract_test.go` exercises all routes); the ed25519 signed
+roster cross-verifies with Python's canonical JSON; the membership firewall and
+exit-node gateway drive nftables + netlink directly (no subprocesses, behind
+`//go:build linux` with `GOOS=linux` compile verification — live netlink/route
+behaviour needs a Linux host); remote-admin tokens are salted-SHA256, address-
+bound, with `requireAdmin`/`localOnly` guards. The cutover image is
+`distroless/static` at ~20 MB (was ~150 MB+ on Python) with no iptables/iproute2/
+ping. Standing gate `scripts/gate.sh` (gofmt, build, GOOS=linux build, vet, test,
+govulncheck, staticcheck; toolchain pinned `go1.26.4`) is green, supplemented by
+out-of-band VibeHard sast/secrets/depvuln scans on the security-sensitive phases.
+
+_Remaining runtime validation (needs a Linux host w/ NET_ADMIN/NET_RAW + a live
+Yggdrasil node):_ firewall rule installation, exit-node NAT/routing, and ICMPv6
+reachability are unit-tested at the model/logic layer and compile-verified for
+linux, but their live kernel effects haven't been exercised on the macOS dev box._

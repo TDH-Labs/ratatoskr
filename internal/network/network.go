@@ -1,9 +1,9 @@
 // Package network implements Ratatoskr's sovereign membership layer: an
 // ed25519 "network key" signs a versioned roster of member devices. Members pin
 // the network public key at join time and verify every roster against it, so no
-// third party can forge membership. It mirrors the Python backend/network.py;
-// the canonical-JSON signing (canonical.go) is byte-compatible so rosters
-// cross-verify between the two implementations.
+// third party can forge membership. Its canonical-JSON signing (canonical.go)
+// is byte-compatible with the original Python implementation, so rosters signed
+// by either verify in the other.
 package network
 
 import (

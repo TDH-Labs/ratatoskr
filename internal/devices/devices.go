@@ -1,7 +1,7 @@
 // Package devices is Ratatoskr's per-node device book: friendly names mapped to
 // Yggdrasil addresses (the sovereign analogue of Tailscale MagicDNS, with no
 // central account). Online status comes from pinging each address over the mesh
-// (ICMPv6). It mirrors the Python backend/devices.py.
+// (ICMPv6). It reimplements the device book from the original Python backend.
 package devices
 
 import (

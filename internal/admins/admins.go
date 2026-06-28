@@ -3,7 +3,7 @@
 // together — its Yggdrasil source address (self-certifying, unspoofable over TCP)
 // bound to an admin record, plus a high-entropy bearer token stored only as a
 // salted SHA-256. Enrollment/revocation are loopback-only (gated by the caller).
-// Mirrors the Python backend/admins.py.
+// Reimplements the remote-admin tokens from the original Python backend.
 package admins
 
 import (

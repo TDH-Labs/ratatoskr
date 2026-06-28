@@ -20,8 +20,11 @@ Ratatoskr is designed to compete with Tailscale on ease of use while maintaining
 ## Stack
 
 - **Frontend**: Next.js 14 (App Router), TypeScript, Tailwind CSS
-- **Backend**: Python 3.11 (Flask)
-- **Infrastructure**: Docker Compose
+- **Backend**: Go (standard-library `net/http`) — a single static binary that
+  also serves the frontend's static export
+- **Infrastructure**: Docker Compose; the backend ships as a ~20 MB distroless
+  image (no Python, iptables, or iproute2 — it drives nftables, netlink, and
+  ICMPv6 over the kernel directly)
 - **Network**: Yggdrasil (official image wrapped with a Commander entrypoint)
 
 ## Quick Start
@@ -74,8 +77,8 @@ remotely. Details in [`backend/API.md`](backend/API.md) §12 and `ARCHITECTURE.m
 ┌──────────────────────────────────────────────────────────────┐
 │  Docker Compose (host networking)                              │
 │  ┌────────────────────────┐   ┌───────────────────────────┐  │
-│  │  Yggdrasil Node        │   │  Ratatoskr      │  │
-│  │  (custom image)        │   │  (Next.js + Flask)        │  │
+│  │  Yggdrasil Node        │   │  Ratatoskr                 │  │
+│  │  (custom image)        │   │  (Go binary + Next export)│  │
 │  │                        │   │                            │  │
 │  │  admin socket ─────────┼──▶│  reads/writes socket (rw) │  │
 │  │  config (JSON) ◀───────┼──▶│  persists peers to config │  │
@@ -107,10 +110,21 @@ node over the admin socket and edits the shared config to persist peers.
 ```
 .
 ├── docker-compose.yml          # Orchestrates Yggdrasil + App
-├── Dockerfile                  # Multi-stage build (Node + Python)
+├── Dockerfile                  # Multi-stage build (Node + Go → distroless)
+├── go.mod                      # Go module
+├── cmd/ratatoskrd/             # Backend entrypoint (main.go)
+├── internal/                   # Go backend packages
+│   ├── server/                 # HTTP handlers + static serving
+│   ├── yggadmin/               # Yggdrasil admin-socket client
+│   ├── yggconf/                # Yggdrasil config read/write
+│   ├── network/                # Membership: ed25519 signed roster
+│   ├── firewall/               # Default-deny membership chain (nftables)
+│   ├── exitnode/               # IPv6 exit gateway + client routing
+│   ├── devices/                # Device book + ICMPv6 reachability
+│   ├── admins/                 # Remote-admin device tokens
+│   └── config/                 # Env-driven configuration
 ├── backend/
-│   ├── app.py                  # Flask API server
-│   └── requirements.txt        # Python dependencies
+│   └── API.md                  # HTTP API contract
 ├── frontend/
 │   ├── src/
 │   │   ├── app/                # Next.js App Router pages
@@ -135,10 +149,15 @@ npm run dev
 ### Backend Development
 
 ```bash
-cd backend
-pip install -r requirements.txt
-python app.py
+# Run the backend (serves the built frontend/out if present)
+go run ./cmd/ratatoskrd
 # API available at http://localhost:8080
+
+# Build a static binary
+CGO_ENABLED=0 go build -o ratatoskrd ./cmd/ratatoskrd
+
+# Gate: format, build (incl. linux cross-build), vet, test, govulncheck, staticcheck
+./scripts/gate.sh
 ```
 
 ### Production Build
