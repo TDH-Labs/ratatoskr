@@ -110,8 +110,15 @@ run every phase:
   changes need a Linux host with `NET_ADMIN`/`NET_RAW` and are not exercised on
   the macOS dev box.
 
-- [ ] **6. Device book** + ICMPv6 reachability + `/api/devices/hosts` export.
+- [x] **6. Device book** + ICMPv6 reachability + `/api/devices/hosts` export.
   **GATE:** tests for `0200::/7` validation, hosts formatting, parallel reachability.
+  _Notes:_ `internal/devices` — per-node name→Yggdrasil-address book (CRUD with
+  atomic writes, `0200::/7` + name-regex validation, case-insensitive dup
+  checks, canonical address compression) and `/etc/hosts`-style export. Fully
+  cross-platform; the live ICMPv6 probe (`golang.org/x/net/icmp`, raw socket →
+  needs `CAP_NET_RAW` at runtime) is injected via a package var so parallel
+  reachability is tested deterministically with a fake. Python shells out to
+  `ping -6`; the Go port sends echo requests directly (no subprocess).
 
 - [ ] **7. Remote-admin tokens** (`admins`): salted SHA-256, address binding,
   claim-on-first-use window, expiry, audit log; `require_admin` (loopback OR
