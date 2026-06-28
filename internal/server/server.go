@@ -28,7 +28,10 @@ func New(cfg config.Config) *Server {
 func (s *Server) routes() {
 	s.mux.HandleFunc("/api/status", s.handleStatus)
 	s.mux.HandleFunc("/api/self", s.handleSelf)
-	s.mux.HandleFunc("/api/peers", s.handlePeers)
+	s.mux.HandleFunc("GET /api/peers", s.handlePeers)
+	s.mux.HandleFunc("POST /api/peers", s.handleAddPeer)
+	s.mux.HandleFunc("DELETE /api/peers", s.handleRemovePeer)
+	s.mux.HandleFunc("POST /api/bootstrap", s.handleBootstrap)
 
 	// All non-/api paths are served from the static frontend build.
 	s.mux.Handle("/", s.staticHandler())

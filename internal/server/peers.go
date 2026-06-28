@@ -1,6 +1,55 @@
 package server
 
-import "net/http"
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/tdhlabs/ratatoskr/internal/yggconf"
+)
+
+// peerURIFromBody extracts and trims the "uri" field from a JSON request body,
+// tolerating absent/garbage bodies (Python: request.get_json(silent=True) or {}).
+func peerURIFromBody(r *http.Request) string {
+	var body struct {
+		URI string `json:"uri"`
+	}
+	json.NewDecoder(r.Body).Decode(&body) // ignore errors → empty uri → 400
+	return strings.TrimSpace(body.URI)
+}
+
+// handleAddPeer mirrors the Python /api/peers POST: add a peer at runtime over
+// the admin socket, then persist it to config. The socket change is
+// authoritative; persistence is best-effort and reported in "persisted".
+func (s *Server) handleAddPeer(w http.ResponseWriter, r *http.Request) {
+	uri := peerURIFromBody(r)
+	if uri == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": `Missing "uri"`})
+		return
+	}
+	if _, err := s.ygg.Send("addPeer", map[string]any{"uri": uri}); err != nil {
+		writeYggError(w, err)
+		return
+	}
+	persisted := yggconf.PersistPeer(s.cfg.YggdrasilConfig, uri, true)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "peer_added", "uri": uri, "persisted": persisted})
+}
+
+// handleRemovePeer mirrors the Python /api/peers DELETE: remove a peer at
+// runtime over the admin socket, then drop it from config.
+func (s *Server) handleRemovePeer(w http.ResponseWriter, r *http.Request) {
+	uri := peerURIFromBody(r)
+	if uri == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": `Missing "uri"`})
+		return
+	}
+	if _, err := s.ygg.Send("removePeer", map[string]any{"uri": uri}); err != nil {
+		writeYggError(w, err)
+		return
+	}
+	persisted := yggconf.PersistPeer(s.cfg.YggdrasilConfig, uri, false)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "peer_removed", "uri": uri, "persisted": persisted})
+}
 
 // handlePeers mirrors the Python /api/peers (GET): it queries getPeers over the
 // admin socket and returns {"peers": [...]} with each peer mapped through

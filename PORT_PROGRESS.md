@@ -67,7 +67,7 @@ run every phase:
   **GATE:** unit tests against a mock UNIX socket asserting the native Yggdrasil
   request/response framing; responses match the Python JSON shape.
 
-- [ ] **2. Config read/write** (preserve `PrivateKey`, atomic) + peer
+- [x] **2. Config read/write** (preserve `PrivateKey`, atomic) + peer
   add/remove/persist + `/api/bootstrap`.
   **GATE:** tests prove `PrivateKey` is never clobbered; peers persist; round-trips
   a Python-written config unchanged.
