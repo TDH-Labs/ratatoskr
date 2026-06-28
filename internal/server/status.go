@@ -25,11 +25,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"status":             "ok",
-		"yggdrasil_socket":   status,
-		"socket_path":        s.cfg.YggdrasilSocket,
-		"socket_exists":      socketExists,
-		"socket_responsive":  socketResponsive,
-		"backend_version":    s.cfg.BackendVersion,
+		"status":            "ok",
+		"yggdrasil_socket":  status,
+		"socket_path":       s.cfg.YggdrasilSocket,
+		"socket_exists":     socketExists,
+		"socket_responsive": socketResponsive,
+		"backend_version":   s.cfg.BackendVersion,
 	})
 }

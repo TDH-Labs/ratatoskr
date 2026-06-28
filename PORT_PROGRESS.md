@@ -43,7 +43,7 @@ the first unchecked phase, and only checks a box when that phase's GATE is green
   **GATE:** `go build ./... && go vet ./... && go test ./...` green; binary boots
   and serves the built `frontend/out`.
 
-- [ ] **1. Admin-socket client + read endpoints** (`/api/self`, `/api/peers`).
+- [x] **1. Admin-socket client + read endpoints** (`/api/self`, `/api/peers`).
   **GATE:** unit tests against a mock UNIX socket asserting the native Yggdrasil
   request/response framing; responses match the Python JSON shape.
 
@@ -101,15 +101,37 @@ _Record ambiguous design decisions here (e.g. nft vs iptables backend, module
 boundaries) and make the lowest-risk, parity-preserving choice rather than
 blocking._
 
-- (none yet)
+- **Admin wire protocol (Phase 1):** the canonical Python `backend/app.py` and
+  the Go client both speak Yggdrasil's **native** framing
+  (`{"keepalive":false,"request":"getSelf"}` → `{"status":"success","response":{...}}`),
+  not JSON-RPC. The gate asserts the native framing against a mock UNIX socket.
+  HTTP-layer parity: `/api/self` → `{address,key,subnet,routing_entries,
+  build_name,build_version}` (string default `""`, counter default `0`);
+  `/api/peers` → `{peers:[normalizePeer(p)...]}`. Error mapping mirrors the
+  Python exceptions via `yggadmin.ConnError`: connection failure / empty reply
+  → **503** (`ConnectionError`); unparseable reply or non-success status →
+  **502** (`ValueError`).
+
+- **`backend_version` parity (deferred):** the scaffold's `/api/status` reports
+  `0.5.0` while the canonical Python `BACKEND_VERSION` is `0.4.0`. The frontend
+  only displays it, so this does not break parity now; reconcile during the
+  Phase 8 contract-parity pass rather than churning the already-gated Phase 0.
 
 ## Blockers
 _Note anything that stopped an iteration from reaching green._
 
-- Session scoped to adamrmatar/* but repo moved to tdhlabs/ratatoskr. Files
-  preserved in adamrmatar/yggdrasil-network.github.io branch ratatoskr/go-backend-port
-  under ratatoskr-go-port/. New session with tdhlabs/ratatoskr in scope can move
-  them into place and continue from Phase 1.
+- **(resolved)** Phase 0 was preserved in
+  `adamrmatar/yggdrasil-network.github.io` branch `ratatoskr/go-backend-port`
+  under `ratatoskr-go-port/`. The real home is **`TDH-Labs/ratatoskr`** (the doc
+  previously misspelled it `tdhlabs/ratatoskr`); it is reachable and is the
+  canonical product repo (Python `backend/`, React `frontend/`, `yggdrasil/`
+  data plane, Apache-2.0 `LICENSE`/`NOTICE`). This session re-homed the Go port
+  onto a fresh clone of `TDH-Labs/ratatoskr`, branch `claude/go-backend-port`,
+  and **rebuilt Phase 1 against the canonical backend** (the `.github.io` copy
+  was a stale 569-line snapshot; canonical is 1012 lines and already native).
+  Cadence: push this branch per green phase, no PRs / no human gate (the
+  per-phase GATE is the only gate); merge to `main` only at cutover (Phases
+  9–10).
 
 ## Completion
 _Filled in only when all phases are done._
