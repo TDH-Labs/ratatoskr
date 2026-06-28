@@ -1,0 +1,261 @@
+//go:build linux
+
+package exitnode
+
+import (
+	"bytes"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+
+	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
+	"github.com/vishvananda/netlink"
+)
+
+const forwardingSysctl = "/proc/sys/net/ipv6/conf/all/forwarding"
+const exitTable = "ratatoskr-exit"
+
+func platformSetForwarding(on bool) error {
+	v := []byte("0\n")
+	if on {
+		v = []byte("1\n")
+	}
+	if err := os.WriteFile(forwardingSysctl, v, 0o644); err != nil {
+		return fmt.Errorf("could not set IPv6 forwarding: %w", err)
+	}
+	return nil
+}
+
+func platformReadForwarding() bool {
+	data, err := os.ReadFile(forwardingSysctl)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(data)) == "1"
+}
+
+// platformApplyExitRules rebuilds the NAT + forward rules as an nftables ip6
+// table, idempotently (the whole table is flushed and rebuilt each call).
+func platformApplyExitRules(rs ExitRuleSet) error {
+	c, err := nftables.New()
+	if err != nil {
+		return err
+	}
+	table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: exitTable}
+	c.AddTable(table)
+	c.FlushTable(table)
+
+	acceptNAT := nftables.ChainPolicyAccept
+	post := c.AddChain(&nftables.Chain{
+		Name: "postrouting", Table: table,
+		Type: nftables.ChainTypeNAT, Hooknum: nftables.ChainHookPostrouting,
+		Priority: nftables.ChainPriorityNATSource, Policy: &acceptNAT,
+	})
+	acceptFwd := nftables.ChainPolicyAccept
+	fwd := c.AddChain(&nftables.Chain{
+		Name: "forward", Table: table,
+		Type: nftables.ChainTypeFilter, Hooknum: nftables.ChainHookForward,
+		Priority: nftables.ChainPriorityFilter, Policy: &acceptFwd,
+	})
+
+	for _, r := range rs.Rules {
+		switch r.Kind {
+		case RuleMasquerade:
+			saddr, err := ip6SaddrMatch(r.Source)
+			if err != nil {
+				return err
+			}
+			ex := append(saddr, oifnameNeq(rs.IfName)...)
+			ex = append(ex, &expr.Masq{})
+			c.AddRule(&nftables.Rule{Table: table, Chain: post, Exprs: ex})
+
+		case RuleForwardIn:
+			saddr, err := ip6SaddrMatch(r.Source)
+			if err != nil {
+				return err
+			}
+			ex := append(iifnameEq(rs.IfName), saddr...)
+			ex = append(ex, &expr.Verdict{Kind: expr.VerdictAccept})
+			c.AddRule(&nftables.Rule{Table: table, Chain: fwd, Exprs: ex})
+
+		case RuleForwardReturn:
+			ex := append(oifnameEq(rs.IfName), ctEstablishedRelated()...)
+			ex = append(ex, &expr.Verdict{Kind: expr.VerdictAccept})
+			c.AddRule(&nftables.Rule{Table: table, Chain: fwd, Exprs: ex})
+		}
+	}
+	return c.Flush()
+}
+
+func platformRemoveExitRules(ExitRuleSet) error {
+	c, err := nftables.New()
+	if err != nil {
+		return err
+	}
+	if exitTableExists(c) {
+		c.DelTable(&nftables.Table{Family: nftables.TableFamilyIPv6, Name: exitTable})
+		return c.Flush()
+	}
+	return nil
+}
+
+func platformExitRulesPresent(ExitRuleSet) bool {
+	c, err := nftables.New()
+	if err != nil {
+		return false
+	}
+	return exitTableExists(c)
+}
+
+func exitTableExists(c *nftables.Conn) bool {
+	tables, err := c.ListTables()
+	if err != nil {
+		return false
+	}
+	for _, t := range tables {
+		if t.Name == exitTable && t.Family == nftables.TableFamilyIPv6 {
+			return true
+		}
+	}
+	return false
+}
+
+// --- client-side routing via netlink ---
+
+func platformAddClientRoute(prefix, address, ifname string) error {
+	link, err := netlink.LinkByName(ifname)
+	if err != nil {
+		return err
+	}
+	_, dst, err := net.ParseCIDR(prefix)
+	if err != nil {
+		return fmt.Errorf("invalid prefix %q: %w", prefix, err)
+	}
+	gw := net.ParseIP(address)
+	if gw == nil {
+		return fmt.Errorf("invalid exit address %q", address)
+	}
+	// RouteReplace is idempotent: it adds or overwrites.
+	return netlink.RouteReplace(&netlink.Route{
+		LinkIndex: link.Attrs().Index,
+		Dst:       dst,
+		Gw:        gw,
+	})
+}
+
+func platformDelClientRoute(prefix string) error {
+	_, dst, err := net.ParseCIDR(prefix)
+	if err != nil {
+		return fmt.Errorf("invalid prefix %q: %w", prefix, err)
+	}
+	err = netlink.RouteDel(&netlink.Route{Dst: dst})
+	if err != nil && strings.Contains(err.Error(), "no such") {
+		return nil // already absent — idempotent
+	}
+	return err
+}
+
+func platformClientRouteActive(prefix, address string) bool {
+	_, dst, err := net.ParseCIDR(prefix)
+	if err != nil {
+		return false
+	}
+	gw := net.ParseIP(address)
+	if gw == nil {
+		return false
+	}
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V6,
+		&netlink.Route{Dst: dst}, netlink.RT_FILTER_DST)
+	if err != nil {
+		return false
+	}
+	for _, r := range routes {
+		if r.Gw != nil && r.Gw.Equal(gw) {
+			return true
+		}
+	}
+	return false
+}
+
+// --- nftables expression helpers ---
+
+func ip6SaddrMatch(cidr string) ([]expr.Any, error) {
+	network, mask, err := parsePrefix(cidr)
+	if err != nil {
+		return nil, err
+	}
+	ex := []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 8, Len: 16},
+	}
+	if !isFullMask(mask) {
+		ex = append(ex, &expr.Bitwise{
+			SourceRegister: 1, DestRegister: 1, Len: 16,
+			Mask: mask, Xor: make([]byte, 16),
+		})
+	}
+	ex = append(ex, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: network})
+	return ex, nil
+}
+
+// parsePrefix returns the 16-byte network address and 16-byte mask for a CIDR
+// or a bare IPv6 address (treated as /128).
+func parsePrefix(s string) (network, mask []byte, err error) {
+	if _, ipnet, e := net.ParseCIDR(s); e == nil {
+		m := ipnet.Mask
+		if len(m) != 16 {
+			return nil, nil, fmt.Errorf("not an IPv6 prefix: %q", s)
+		}
+		return ipnet.IP.Mask(m).To16(), []byte(m), nil
+	}
+	ip := net.ParseIP(s)
+	if ip == nil || ip.To16() == nil {
+		return nil, nil, fmt.Errorf("invalid source %q", s)
+	}
+	return ip.To16(), net.CIDRMask(128, 128), nil
+}
+
+func isFullMask(mask []byte) bool {
+	for _, b := range mask {
+		if b != 0xff {
+			return false
+		}
+	}
+	return len(mask) > 0
+}
+
+func iifnameEq(ifname string) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifnameBytes(ifname)},
+	}
+}
+
+func oifnameEq(ifname string) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifnameBytes(ifname)},
+	}
+}
+
+func oifnameNeq(ifname string) []expr.Any {
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: ifnameBytes(ifname)},
+	}
+}
+
+func ctEstablishedRelated() []expr.Any {
+	mask := make([]byte, 4)
+	mask[0] = byte(expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED)
+	return []expr.Any{
+		&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: mask, Xor: []byte{0, 0, 0, 0}},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{0, 0, 0, 0}},
+	}
+}
+
+func ifnameBytes(name string) []byte {
+	return bytes.NewBufferString(name + "\x00").Bytes()
+}

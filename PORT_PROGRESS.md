@@ -95,10 +95,20 @@ run every phase:
   exercised on the macOS dev box. Bumped `golang.org/x/net`→v0.55.0 /
   `x/sys`→v0.45.0 (pulled transitively by netlink) to clear trivy HIGH CVEs.
 
-- [ ] **5. Exit node + client-exit routing** (sysctl forwarding, NATv6, routes via
+- [x] **5. Exit node + client-exit routing** (sysctl forwarding, NATv6, routes via
   netlink).
   **GATE:** tests for enable/disable idempotency and member-scoping when
   enforcement is on.
+  _Decisions:_ Python shells out to `ip6tables` + `ip -6 route`; the Go port
+  drives **nftables** (NAT masquerade + forward, `google/nftables`) and
+  **netlink routes** (`vishvananda/netlink`) directly, plus the
+  `/proc/.../forwarding` sysctl. The rule/route model and the enable/disable +
+  client state machine are pure and the platform layer is injected, so
+  idempotency, member-scoping, and client use/clear are fully unit-tested here
+  with a fake; the real Linux impl is `//go:build linux` (`platform_linux.go`),
+  compile-verified via `GOOS=linux go build`. _Runtime caveat:_ live NAT/route
+  changes need a Linux host with `NET_ADMIN`/`NET_RAW` and are not exercised on
+  the macOS dev box.
 
 - [ ] **6. Device book** + ICMPv6 reachability + `/api/devices/hosts` export.
   **GATE:** tests for `0200::/7` validation, hosts formatting, parallel reachability.
