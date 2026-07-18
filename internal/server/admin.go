@@ -38,19 +38,27 @@ func (s *Server) handleAdminAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pairing payload: where to reach this node over the mesh + the token.
+	// Pairing payload: where to reach this node over the mesh + the token. A
+	// device scans/imports this QR to auto-fill "Connect to a node" (base_url +
+	// token), instead of typing the credential by hand.
 	yggAddr, _, _ := s.selfIdentity() // best-effort; overlay address is informational
 	baseURL := ""
 	if yggAddr != "" {
 		baseURL = "http://[" + yggAddr + "]:" + itoa(s.commanderPort())
 	}
+	var pairingQR any
+	if baseURL != "" {
+		pairing, _ := json.Marshal(map[string]string{"base_url": baseURL, "token": token})
+		pairingQR = qrDataURI(string(pairing))
+	}
 
 	admins.Audit(s.cfg.AuditFile, "admin_device_added", remoteIP(r), record["id"])
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"device":   record,
-		"token":    token,
-		"base_url": baseURL,
-		"note":     "Store this token now; it will not be shown again.",
+		"device":     record,
+		"token":      token,
+		"base_url":   baseURL,
+		"pairing_qr": pairingQR,
+		"note":       "Store this token now; it will not be shown again.",
 	})
 }
 

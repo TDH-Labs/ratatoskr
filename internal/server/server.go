@@ -10,9 +10,10 @@ import (
 
 // Server wires together all HTTP handlers and holds shared dependencies.
 type Server struct {
-	cfg config.Config
-	ygg *yggadmin.Client
-	mux *http.ServeMux
+	cfg     config.Config
+	ygg     *yggadmin.Client
+	mux     *http.ServeMux
+	handler http.Handler // mux wrapped with CORS middleware
 }
 
 func New(cfg config.Config) *Server {
@@ -22,6 +23,7 @@ func New(cfg config.Config) *Server {
 		mux: http.NewServeMux(),
 	}
 	s.routes()
+	s.handler = corsMiddleware(cfg.CORSOrigins, s.mux)
 	return s
 }
 
@@ -74,7 +76,7 @@ func (s *Server) routes() {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	s.handler.ServeHTTP(w, r)
 }
 
 func (s *Server) ListenAndServe() error {

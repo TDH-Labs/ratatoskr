@@ -16,6 +16,7 @@ type Config struct {
 	PublicAddress    string
 	ListenAddr       string
 	BackendVersion   string
+	CORSOrigins      string // "*" or a comma-separated allowlist
 
 	// State files (credentials/membership/devices), mirroring the Python
 	// COMMANDER_* env vars.
@@ -48,6 +49,7 @@ func Load() Config {
 		PublicAddress:    os.Getenv("PUBLIC_ADDRESS"),
 		ListenAddr:       listenAddr(),
 		BackendVersion:   "0.5.0",
+		CORSOrigins:      envOr("RATATOSKR_CORS_ORIGINS", "*"),
 
 		NetworkStateFile: envOr("COMMANDER_NETWORK", "/etc/yggdrasil/commander-network.json"),
 		AdminsStateFile:  envOr("COMMANDER_ADMINS", "/etc/yggdrasil/commander-admins.json"),

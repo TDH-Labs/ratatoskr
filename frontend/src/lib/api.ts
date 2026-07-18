@@ -145,6 +145,11 @@ export interface ApiError {
 // getRemoteConfig / setRemoteConfig below.
 const REMOTE_BASE_KEY = 'ratatoskr.remote.baseUrl';
 const REMOTE_TOKEN_KEY = 'ratatoskr.remote.token';
+// Fired whenever setRemoteConfig() changes the stored config. A plain
+// storage event only reaches OTHER tabs, not the tab that made the change, so
+// same-tab listeners (e.g. the persistent RemoteBanner, which doesn't remount
+// on client-side route changes) need this to stay in sync.
+const REMOTE_CONFIG_EVENT = 'ratatoskr:remote-config-changed';
 
 export interface RemoteConfig {
   baseUrl: string; // '' means same-origin (the local node)
@@ -166,6 +171,15 @@ export function setRemoteConfig(baseUrl: string, token: string): void {
   else window.localStorage.removeItem(REMOTE_BASE_KEY);
   if (token) window.localStorage.setItem(REMOTE_TOKEN_KEY, token);
   else window.localStorage.removeItem(REMOTE_TOKEN_KEY);
+  window.dispatchEvent(new Event(REMOTE_CONFIG_EVENT));
+}
+
+/** Subscribes to remote-config changes made via setRemoteConfig() in this tab.
+ * Returns an unsubscribe function. */
+export function onRemoteConfigChange(callback: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(REMOTE_CONFIG_EVENT, callback);
+  return () => window.removeEventListener(REMOTE_CONFIG_EVENT, callback);
 }
 
 /**
