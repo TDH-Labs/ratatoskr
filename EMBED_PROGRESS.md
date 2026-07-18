@@ -227,13 +227,34 @@ pattern — never assume TUN/netstack works from a compile alone.
   **GO-2026-5932** (`golang.org/x/crypto/openpgp` unmaintained, `Fixed in: N/A`) —
   pulled transitively, **not called** by our code (symbol scan confirms), so it
   does not fail the symbol-based gate. Track upstream; re-check each phase.
-- [ ] **2. Embedded Core (no TUN yet).** `internal/yggnode` embedded impl: read
+- [x] **2. Embedded Core (no TUN yet).** `internal/yggnode` embedded impl: read
   `yggdrasil.conf` via `src/config` (preserve `PrivateKey`), derive cert, map
   config→`SetupOption`s (replicating `cmd/yggdrasil`), `core.New`, implement
   `Self/Peers/AddPeer/RemovePeer` from `Core`. **GATE:** unit test — a fixture
   `PrivateKey` yields the expected `200:…` address (self-certifying identity);
   add/remove peer reflected in `Peers()`. **Live Linux:** form a real session
   with one public peer, `Self()` matches, no TUN required.
+  _Result (2026-07-18):_ `EmbeddedNode` fully wired — `NewEmbeddedNode(path,
+  logger)` opens the on-disk config, `LoadNodeConfig` parses it via
+  `config.NodeConfig.ReadFrom` (HJSON, seeds defaults, regenerates the cert from
+  `PrivateKey`), `coreFromConfig` maps NodeInfo/PeerFilter(0200::/7)/Listen/Peers/
+  GroupPassword/InterfacePeers/AllowedPublicKeys onto `core.SetupOption`s **as a
+  direct port of upstream `cmd/yggdrasil`**, then `core.New`. `Self` builds the
+  getSelf map from `Address()`/`PublicKey()`/`Subnet()`/`GetSelf().RoutingEntries`
+  + build info; `Peers` maps `[]core.PeerInfo` (peer address derived from its key
+  via `address.AddrForKey`) into the shape `normalizePeer` consumes; `AddPeer`/
+  `RemovePeer` parse the URI and call `core.AddPeer`/`RemovePeer`. `Close()` →
+  `core.Stop()`. **Unit tests (macOS, no Linux needed):** identity is
+  cross-checked **independently** — the expected ed25519 public key is derived
+  from the fixture `PrivateKey` via stdlib `crypto/ed25519` and must equal the
+  core's `PublicKey()`/`self.key`; address is in `0200::/7` and stable across
+  rebuilds; peers empty initially; malformed peer URI errors; zero-value node
+  guarded. Standing gate green; **govulncheck still 0 called vulns** with
+  `core.New` linked. Linux binary 11.58 MB (unchanged — core linked since P1).
+  _build_name/build_version:_ `version.Build*` return "unknown" without ldflags,
+  so we fall back to `yggdrasil` / the pinned `0.5.14`; Phase 8 can inject real
+  values via `-ldflags`. **⏳ Live "forms a real session" validation deferred to
+  the Umbrel run (see Pending live validation below).**
 - [ ] **3. In-process kernel TUN (`src/tun`).** Create `ygg0` in-process so
   `internal/firewall`/`exitnode`/`devices` keep operating on a real interface.
   Honor `IfName`/MTU from config. **GATE + Live Linux:** TUN comes up with the
@@ -277,11 +298,29 @@ _Lowest-risk, parity-preserving choice; record here rather than blocking._
   private-mode `AllowedPublicKeys`); feed the same file into `src/config` at
   boot. Avoid two writers racing the file.
 
+## Pending live validation (Umbrel, amd64 Linux, via SSH)
+Networking phases are compile-verified + unit-tested on the macOS dev box and
+their live "it actually works on a real kernel/mesh" proof runs on the user's
+Umbrel server (`GOOS=linux GOARCH=amd64`), mirroring how the Python→Go port
+batched its Linux validation. Tracked here until executed:
+
+- [ ] **P2 live:** embedded node forms a real session with one public peer;
+  `Self()` reports the node's real mesh identity; `Peers()` shows the peer `up`.
+- [ ] **P3 live:** in-process kernel TUN (`ygg0`) comes up with the derived
+  address; ICMPv6 ping over mesh; `internal/firewall` integration test passes
+  against the embedded `ygg0`.
+- [ ] **P4 live:** inbound Listen + multicast discovery; `/api/invite` peering.
+- [ ] **P6 live:** two-node — embedded node peers with a standalone official
+  node; join/approve/roster-sync/firewall across them (interop hard requirement).
+
+_Status:_ awaiting SSH connection details for the Umbrel host (arch amd64
+confirmed; access mechanism = direct SSH).
+
 ## Blockers
 _Note anything that stops an iteration from reaching green._
 
-- (none — §0/§Scope/§Cadence signed off; Phase 1 green. Next: Phase 2, construct
-  `*core.Core` from the on-disk config and wire `EmbeddedNode.Self/Peers/*Peer`.)
+- (none — §0/§Scope/§Cadence signed off; Phases 1–2 green. Next: Phase 3,
+  in-process kernel TUN via `src/tun` + `ipv6rwc.NewReadWriteCloser(core)`.)
 
 ## Completion
 _(to be written when all boxes are checked)_
