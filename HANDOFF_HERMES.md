@@ -77,31 +77,28 @@ git push origin main
 The branch descends from `main`, so this is clean. `--no-ff` keeps the port as a
 visible merge. After merging, the Go binary is the default backend.
 
-### 3. End-to-end against a real Yggdrasil node — ⚠️ IN PROGRESS, NEEDS FINISH
-This surfaced **two real pre-existing bugs** (the compose stack never worked).
-Both are **fixed in `yggdrasil/`** (commit them if not already):
+### 3. End-to-end against a real Yggdrasil node — ✅ DONE (2026-07-18)
+This surfaced **two real pre-existing bugs** (the compose stack never worked),
+both fixed in `381ebd0`:
 
 1. **Dead base image** — `yggdrasil/Dockerfile` referenced
    `yggdrasilnetwork/yggdrasil:latest` (does not resolve). Fixed →
-   `ghcr.io/yggdrasil-network/yggdrasil-go:latest` (the official image; has
-   `/usr/bin/yggdrasil` + `yggdrasilctl`, sh/sed present).
+   `ghcr.io/yggdrasil-network/yggdrasil-go:latest` (the official image).
 2. **Admin socket landed outside the shared volume** — modern
    `yggdrasil -genconf` omits `AdminListen`, so the entrypoint's `sed`-replace
    no-op'd and Yggdrasil used its default `/var/run/yggdrasil.sock` instead of
-   the shared `/var/run/yggdrasil/yggdrasil.sock`. Fixed in
-   `yggdrasil/entrypoint.sh` — it now strips any `AdminListen` line and injects
-   ours as the first key.
+   the shared path. Fixed in `yggdrasil/entrypoint.sh` — it now strips any
+   `AdminListen` line and injects ours as the first key.
 
-**What's confirmed:** the Yggdrasil node boots with a real mesh address (saw
-`Interface IPv6: 205:11e4:...:cb60/7` on `ygg0`). **What's NOT yet confirmed:**
-that the Go app reads it live — the rebuild after the entrypoint fix kept getting
-killed (long `docker compose up --build`; the app image rebuild is the slow part).
-
-**To finish:** `docker compose down -v && docker compose up -d --build`, wait for
-`socket_responsive:true`, then confirm `/api/self` returns a `0200::/7` address
-(not a `dial ... no such file` error). The fix is logically correct; it just
-needs one clean rebuild + curl to prove. Then add a one-line note to
-PORT_PROGRESS "Completion".
+**Confirmed via `docker compose up -d --build`:** `/api/status` shows
+`socket_responsive:true` / `connected`; `/api/self` returns a real live mesh
+address (`200:a83c:173b:cc5c:db4f:65e9:cfa0:a5d8`, Yggdrasil `0.5.14`),
+matching the node's own boot log; `/api/peers`, `/api/network`, and
+`/api/invite` (with real public-IP auto-detection + QR) all responded
+correctly with no errors in either container's logs. Stack torn down cleanly.
+Details recorded in `PORT_PROGRESS.md`. **No follow-up needed** beyond a true
+two-node mesh test (join/approve/roster-sync across two real hosts) — lower
+priority, see "Other follow-ups" below.
 
 ### 4. Next.js 14 → 15 upgrade — ❌ NOT STARTED
 Tracked as **[issue #1](https://github.com/TDH-Labs/ratatoskr/issues/1)**:

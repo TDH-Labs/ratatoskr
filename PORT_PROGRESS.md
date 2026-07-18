@@ -244,5 +244,21 @@ against a real kernel in a privileged container (`docker run --rm --privileged
   prefix offline.
 
 The live tests live behind `//go:build linux && integration` (excluded from the
-default gate). _Still pending:_ an end-to-end run against a real Yggdrasil node
-on a deployed Linux host (mesh addressing, real `ygg0`), and merge to `main`.
+default gate).
+
+**Full-stack end-to-end (2026-07-18).** `docker compose up -d --build` with the
+real `yggdrasil` + `app` services (fixed in `381ebd0`: correct upstream image,
+`AdminListen` pinned to the shared socket). Confirmed against a live node on
+`ygg0`:
+- `/api/status` → `socket_exists:true`, `socket_responsive:true`,
+  `yggdrasil_socket:"connected"`.
+- `/api/self` → real mesh identity, e.g.
+  `200:a83c:173b:cc5c:db4f:65e9:cfa0:a5d8` (Yggdrasil `0.5.14`), matching the
+  interface address in the node's own boot log.
+- `/api/peers`, `/api/network`, `/api/invite` (incl. real public-IP
+  auto-detection + QR) all responded correctly; no errors in either container's
+  logs. Stack torn down cleanly after.
+
+This closes the "compile-verified but not run" gap for the app↔node integration.
+_Still pending:_ merge to `main` (user-authorized, not yet executed) and a true
+two-node mesh test (join/approve/roster-sync across two real hosts).

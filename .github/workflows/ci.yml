@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
+          go-version: "1.26.5"
           check-latest: true
       - name: Run standing gate
         run: ./scripts/gate.sh
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.4"
+          go-version: "1.26.5"
           check-latest: true
       # The firewall/exit-node/device tests drive real nftables, netlink, and
       # raw ICMPv6 sockets, so they need NET_ADMIN/NET_RAW — run them as root.

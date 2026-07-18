@@ -2,10 +2,11 @@ module github.com/tdhlabs/ratatoskr
 
 go 1.25.0
 
-// Pin a patched toolchain: go1.26.2 stdlib carries GO-2026-5037 (crypto/x509)
-// and GO-2026-4971 (net), both reachable from the server. Bump as new stdlib
+// Pin a patched toolchain: go1.26.2 stdlib carried GO-2026-5037 (crypto/x509)
+// and GO-2026-4971 (net); go1.26.4 carried GO-2026-5856 (crypto/tls) and
+// GO-2026-4970 (os), both reachable from the server. Bump as new stdlib
 // advisories land and govulncheck flags them.
-toolchain go1.26.4
+toolchain go1.26.5
 
 require (
 	github.com/google/nftables v0.3.0
