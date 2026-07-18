@@ -129,6 +129,9 @@ export interface NetworkInvite {
   network_id: string;
   owner_address: string;
   fingerprint: string;
+  peering_string: string;
+  qr_code: string; // Base64 PNG data URI encoding {network_id,owner_address,peering_string}
+  note?: string | null;
 }
 
 export interface ApiError {

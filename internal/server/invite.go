@@ -45,17 +45,12 @@ func (s *Server) detectPublicAddress() (string, string) {
 	return "", "unknown"
 }
 
-// handleInvite generates a peering invite (QR + URI) pointing at this node's
-// public underlay address and inbound port.
-func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
-	yggAddress := ""
-	if addr, _, err := s.selfIdentity(); err == nil {
-		yggAddress = addr // overlay address is informational only
-	}
-
-	host, source := s.detectPublicAddress()
-	var note any
-	var peering string
+// peeringInfo computes this node's peering string (tls://host:port) for others
+// to dial, from its detected public address, plus the raw host and a human
+// note when the address is auto-detected or unknown. Shared by handleInvite
+// and the combined network invite (handleNetworkInvite).
+func (s *Server) peeringInfo() (peering, host, source string, note any) {
+	host, source = s.detectPublicAddress()
 	if host != "" {
 		hostpart := host
 		if strings.Contains(host, ":") {
@@ -69,6 +64,18 @@ func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
 		peering = "tls://YOUR.PUBLIC.ADDRESS:" + s.cfg.PeerListenPort
 		note = "Could not determine a public address. Replace the host with your node's reachable IP/hostname, or set the PUBLIC_ADDRESS env var."
 	}
+	return peering, host, source, note
+}
+
+// handleInvite generates a peering invite (QR + URI) pointing at this node's
+// public underlay address and inbound port.
+func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
+	yggAddress := ""
+	if addr, _, err := s.selfIdentity(); err == nil {
+		yggAddress = addr // overlay address is informational only
+	}
+
+	peering, host, source, note := s.peeringInfo()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"qr_code":        qrDataURI(peering),
