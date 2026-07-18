@@ -85,7 +85,7 @@ func (s *Server) commanderPort() int {
 
 // selfIdentity returns this node's (ygg address, node key) from the admin socket.
 func (s *Server) selfIdentity() (string, string, error) {
-	result, err := s.ygg.Send("getSelf", nil)
+	result, err := s.node.Self()
 	if err != nil {
 		return "", "", err
 	}

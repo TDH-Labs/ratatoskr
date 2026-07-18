@@ -5,22 +5,22 @@ import (
 	"net/http"
 
 	"github.com/tdhlabs/ratatoskr/internal/config"
-	"github.com/tdhlabs/ratatoskr/internal/yggadmin"
+	"github.com/tdhlabs/ratatoskr/internal/yggnode"
 )
 
 // Server wires together all HTTP handlers and holds shared dependencies.
 type Server struct {
 	cfg     config.Config
-	ygg     *yggadmin.Client
+	node    yggnode.Node
 	mux     *http.ServeMux
 	handler http.Handler // mux wrapped with CORS middleware
 }
 
 func New(cfg config.Config) *Server {
 	s := &Server{
-		cfg: cfg,
-		ygg: &yggadmin.Client{SocketPath: cfg.YggdrasilSocket},
-		mux: http.NewServeMux(),
+		cfg:  cfg,
+		node: yggnode.NewSocketNode(cfg.YggdrasilSocket),
+		mux:  http.NewServeMux(),
 	}
 	s.routes()
 	s.handler = corsMiddleware(cfg.CORSOrigins, s.mux)

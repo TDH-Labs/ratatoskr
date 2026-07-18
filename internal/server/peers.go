@@ -27,7 +27,7 @@ func (s *Server) handleAddPeer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": `Missing "uri"`})
 		return
 	}
-	if _, err := s.ygg.Send("addPeer", map[string]any{"uri": uri}); err != nil {
+	if err := s.node.AddPeer(uri); err != nil {
 		writeYggError(w, err)
 		return
 	}
@@ -43,7 +43,7 @@ func (s *Server) handleRemovePeer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": `Missing "uri"`})
 		return
 	}
-	if _, err := s.ygg.Send("removePeer", map[string]any{"uri": uri}); err != nil {
+	if err := s.node.RemovePeer(uri); err != nil {
 		writeYggError(w, err)
 		return
 	}
@@ -56,7 +56,7 @@ func (s *Server) handleRemovePeer(w http.ResponseWriter, r *http.Request) {
 // normalizePeer. Defaults to an empty list when the reply carries no peers
 // field (Python's result.get('peers', [])).
 func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
-	result, err := s.ygg.Send("getPeers", nil)
+	result, err := s.node.Peers()
 	if err != nil {
 		writeYggError(w, err)
 		return

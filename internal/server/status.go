@@ -14,7 +14,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	socketResponsive := false
 	if socketExists {
-		_, err := s.ygg.Send("getSelf", nil)
+		_, err := s.node.Self()
 		socketResponsive = err == nil
 	}
 

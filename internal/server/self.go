@@ -7,7 +7,7 @@ import "net/http"
 // default to "" and missing counters to 0, matching the Python result.get(...)
 // shape.
 func (s *Server) handleSelf(w http.ResponseWriter, r *http.Request) {
-	result, err := s.ygg.Send("getSelf", nil)
+	result, err := s.node.Self()
 	if err != nil {
 		writeYggError(w, err)
 		return

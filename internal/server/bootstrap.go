@@ -42,7 +42,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	peersAdded := []string{}
 	failures := []map[string]any{}
 	for _, uri := range selected {
-		if _, err := s.ygg.Send("addPeer", map[string]any{"uri": uri}); err != nil {
+		if err := s.node.AddPeer(uri); err != nil {
 			failures = append(failures, map[string]any{"uri": uri, "error": err.Error()})
 			continue
 		}

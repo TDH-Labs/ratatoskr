@@ -203,7 +203,7 @@ build`, `go vet`, `go test`, govulncheck, staticcheck) **green**, plus
 validation** (privileged container / real host), per the repo's established
 pattern — never assume TUN/netstack works from a compile alone.
 
-- [ ] **1. Node abstraction seam (no behavior change).** Introduce
+- [x] **1. Node abstraction seam (no behavior change).** Introduce
   `internal/yggnode` with a `Node` interface (`Self()`, `Peers()`, `AddPeer()`,
   `RemovePeer()`) that the existing `yggadmin.Client` satisfies via an adapter;
   route `internal/server` through it. Add yggdrasil-go to `go.mod`
@@ -211,6 +211,22 @@ pattern — never assume TUN/netstack works from a compile alone.
   size delta and govulncheck impact). **No functional change** — socket client
   still backs the interface. **GATE:** standing gate + contract tests green;
   server behavior byte-identical.
+  _Result (2026-07-18):_ `internal/yggnode` added — `Node` interface + `SocketNode`
+  (thin wrapper over `yggadmin.Client`, errors propagated unwrapped so the
+  503/502 mapping in `respond.go` is unchanged) + `EmbeddedNode`/`LoadNodeConfig`
+  **skeleton** that imports `src/core` + `src/config` (methods return
+  `errEmbeddedNotWired`; Phase 2 fills them). Server switched from
+  `*yggadmin.Client` to `yggnode.Node` (5 call sites in self/status/auth/peers/
+  bootstrap), all consuming the same response maps — zero handler-shape change.
+  yggnode unit-tested (Self/Peers/AddPeer-URI/RemovePeer + ConnError propagation).
+  Dep pinned: `yggdrasil-go v0.5.14` (+ ironwood, phony, quic-go, coder/websocket,
+  gologme/log, hjson; `x/net`→0.56, `x/sys`→0.46, `x/crypto`→0.53). Standing gate
+  + contract tests fully green. **Linux binary 10.78 → 11.57 MB (+0.8 MB)** — small
+  because only referenced symbols link; expect growth when `core.New`/TUN wire in.
+  **govulncheck: 0 called vulns.** One accepted non-blocking finding:
+  **GO-2026-5932** (`golang.org/x/crypto/openpgp` unmaintained, `Fixed in: N/A`) —
+  pulled transitively, **not called** by our code (symbol scan confirms), so it
+  does not fail the symbol-based gate. Track upstream; re-check each phase.
 - [ ] **2. Embedded Core (no TUN yet).** `internal/yggnode` embedded impl: read
   `yggdrasil.conf` via `src/config` (preserve `PrivateKey`), derive cert, map
   config→`SetupOption`s (replicating `cmd/yggdrasil`), `core.New`, implement
@@ -264,7 +280,8 @@ _Lowest-risk, parity-preserving choice; record here rather than blocking._
 ## Blockers
 _Note anything that stops an iteration from reaching green._
 
-- (none yet — awaiting §0 + §Scope + §Cadence sign-off to start Phase 1)
+- (none — §0/§Scope/§Cadence signed off; Phase 1 green. Next: Phase 2, construct
+  `*core.Core` from the on-disk config and wire `EmbeddedNode.Self/Peers/*Peer`.)
 
 ## Completion
 _(to be written when all boxes are checked)_
