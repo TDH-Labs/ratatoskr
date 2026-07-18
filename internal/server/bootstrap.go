@@ -1,0 +1,130 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/tdhlabs/ratatoskr/internal/yggconf"
+)
+
+// preferredRegions are the low-latency regions bootstrap favours when picking
+// public peers, matching the Python backend's list.
+var preferredRegions = []string{
+	"us", "united states", "canada", "europe", "germany",
+	"france", "uk", "united kingdom", "netherlands",
+}
+
+// handleBootstrap mirrors the Python /api/bootstrap: fetch the public peer list,
+// pick up to three (preferring low-latency regions), add them at runtime over
+// the admin socket, and persist them. Returns the peers added and any failures.
+func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	peerData, err := s.fetchPublicPeers()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("Failed to fetch public peers: %v", err)})
+		return
+	}
+
+	available := collectPeers(peerData, true)
+	if len(available) == 0 {
+		available = collectPeers(peerData, false)
+	}
+	if len(available) == 0 {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "No public peers available"})
+		return
+	}
+
+	selected := sample(available, 3)
+
+	peersAdded := []string{}
+	failures := []map[string]any{}
+	for _, uri := range selected {
+		if _, err := s.ygg.Send("addPeer", map[string]any{"uri": uri}); err != nil {
+			failures = append(failures, map[string]any{"uri": uri, "error": err.Error()})
+			continue
+		}
+		yggconf.PersistPeer(s.cfg.YggdrasilConfig, uri, true)
+		peersAdded = append(peersAdded, uri)
+	}
+
+	if len(peersAdded) == 0 {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "Failed to add any peers", "failures": failures})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":      "bootstrapped",
+		"peers_added": peersAdded,
+		"failures":    failures,
+	})
+}
+
+func (s *Server) fetchPublicPeers() (map[string]any, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(s.cfg.PublicPeersURL)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	var data map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// collectPeers flattens publicnodes.json (country -> {uri: meta} or [uri,...])
+// into a list of peer URIs. With filterRegion set, only preferred-region
+// countries are included. Iterating a JSON object yields its keys (the URIs),
+// matching the Python `for uri in peers`.
+func collectPeers(peerData map[string]any, filterRegion bool) []string {
+	found := []string{}
+	for country, peers := range peerData {
+		if filterRegion && !regionPreferred(country) {
+			continue
+		}
+		switch v := peers.(type) {
+		case map[string]any:
+			for uri := range v {
+				if strings.Contains(uri, "://") {
+					found = append(found, uri)
+				}
+			}
+		case []any:
+			for _, e := range v {
+				if uri, ok := e.(string); ok && strings.Contains(uri, "://") {
+					found = append(found, uri)
+				}
+			}
+		}
+	}
+	return found
+}
+
+func regionPreferred(country string) bool {
+	lc := strings.ToLower(country)
+	for _, r := range preferredRegions {
+		if strings.Contains(lc, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// sample returns up to n random distinct elements of xs (Python random.sample).
+func sample(xs []string, n int) []string {
+	if n > len(xs) {
+		n = len(xs)
+	}
+	idx := rand.Perm(len(xs))[:n]
+	out := make([]string, n)
+	for i, j := range idx {
+		out[i] = xs[j]
+	}
+	return out
+}

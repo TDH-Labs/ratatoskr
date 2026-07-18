@@ -324,23 +324,24 @@ non-mesh, non-loopback callers.
 
 ## Admin socket protocol
 
-`YggdrasilSocket.send_command(request_name, arguments=None)` speaks Yggdrasil's
-native admin protocol (NOT JSON-RPC):
+`yggadmin.Client.Send(request, arguments)` speaks Yggdrasil's native admin
+protocol (NOT JSON-RPC):
 
 - Request: `{"keepalive": false, "request": "getSelf", "arguments": {...}}`
 - Reply: `{"request": {...}, "response": {...}, "status": "success"}`
 
-The method returns the `response` payload, or raises `ValueError` if
-`status != "success"` and `ConnectionError` if the socket is unreachable.
+It returns the `response` payload, or an error: a connectivity failure (socket
+unreachable / empty reply) surfaces as HTTP **503**, and a protocol error
+(`status != "success"` / unparseable reply) as HTTP **502**.
 
 ## Config management
 
 The node config is generated as JSON on first boot (see
 `yggdrasil/entrypoint.sh`) on a volume shared with the backend.
-`read_yggdrasil_config()` returns the parsed dict or `None` (it never
-fabricates a config). `persist_peer()` reads the real config and writes it back
-atomically, preserving `PrivateKey` and all other settings. Peers take effect
-immediately via the admin socket; the config edit is only for restart
+`yggconf.Read()` returns the parsed object or `nil` (it never fabricates a
+config). `yggconf.PersistPeer()` reads the real config and writes it back
+atomically (`0600`), preserving `PrivateKey` and all other settings. Peers take
+effect immediately via the admin socket; the config edit is only for restart
 durability — there is no SIGHUP reload.
 
 ---
@@ -363,13 +364,12 @@ durability — there is no SIGHUP reload.
 # Frontend build (static export consumed by the backend)
 npm install && npm run build
 
-# Backend
-cd backend
-pip install -r requirements.txt
-python app.py            # http://localhost:8080
+# Backend (single static Go binary; serves the export if built)
+go run ./cmd/ratatoskrd     # http://localhost:8080
 
-# Tests
-cd backend && python -m pytest test_app.py -v
+# Tests + full gate (fmt, build, linux cross-build, vet, govulncheck, staticcheck)
+go test ./...
+./scripts/gate.sh
 ```
 
 ---

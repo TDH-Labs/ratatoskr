@@ -40,11 +40,11 @@ the host network namespace (Linux only):
 │                                                                  │
 │  ┌──────────────────────────┐      ┌─────────────────────────┐  │
 │  │  yggdrasil  (node)        │      │  app  (Ratatoskr)       │  │
-│  │  custom image + entrypoint│      │  Flask + static Next.js │  │
+│  │  custom image + entrypoint│      │  Go binary + static Next.js│ │
 │  │                           │      │  cap: NET_ADMIN, NET_RAW│  │
 │  │  admin socket  ───────────┼─────▶│  reads/writes socket    │  │
 │  │  config (JSON) ◀──────────┼─────▶│  persists peers/membership│ │
-│  │  tun: ygg0                │      │  manages ip6tables/routes│ │
+│  │  tun: ygg0                │      │  manages nftables/routes │ │
 │  └──────────────────────────┘      └────────────┬────────────┘  │
 │   volumes: yggdrasil-config, yggdrasil-socket    │ :8080         │
 └──────────────────────────────────────────────────┼─────────────┘
@@ -58,10 +58,11 @@ the host network namespace (Linux only):
   name (`ygg0`), and an inbound `Listen` (so peering invites work). An existing
   config is never modified, so node identity persists.
 - **`app` container** (`Dockerfile`): multi-stage build — Node builds the static
-  Next.js export, Python runs Flask which serves that export and the API. Runs
-  with host networking + `NET_ADMIN`/`NET_RAW` so it can manage the exit-node
-  gateway, client routing, and the membership firewall on the host, and reach
-  the `ygg0` interface.
+  Next.js export, Go builds a single static binary that serves that export and
+  the API. The final image is `distroless/static` (~20 MB; no Python, iptables,
+  or iproute2). Runs with host networking + `NET_ADMIN`/`NET_RAW` so it can
+  manage the exit-node gateway, client routing, and the membership firewall on
+  the host via nftables/netlink, and reach the `ygg0` interface.
 
 Both containers run with host networking; the `app` is reachable on
 `:8080`.
@@ -72,12 +73,14 @@ Both containers run with host networking; the `app` is reachable on
 
 | Module | Responsibility |
 |--------|----------------|
-| `backend/app.py` | Flask app: REST API + static file serving; the admin-socket client; helpers (loopback guard, node identity, private-mode config edits). |
-| `backend/exit_node.py` | IPv6 exit **gateway** (forwarding + NAT) and **client-side** exit consumption (route a prefix through a chosen node). |
-| `backend/devices.py` | Device book ("My Devices"): named address book, ICMPv6 reachability, hosts export. |
-| `backend/network.py` | Membership: network key, signed roster, join/approve/revoke, owner key backup/import. |
-| `backend/firewall.py` | Membership enforcement: default-deny `ygg0` chain scoped to member addresses. |
-| `backend/admins.py` | Remote-admin device tokens: mint/verify/revoke address-bound bearer tokens, audit log. |
+| `cmd/ratatoskrd` + `internal/server` | HTTP server: REST API + static file serving; route guards (`requireAdmin`/`localOnly`); node identity, private-mode config edits. |
+| `internal/yggadmin` | Yggdrasil admin-socket client (native framing). |
+| `internal/yggconf` | Atomic read/write of `yggdrasil.conf`, preserving `PrivateKey`. |
+| `internal/exitnode` | IPv6 exit **gateway** (forwarding + NAT) and **client-side** exit consumption (route a prefix through a chosen node). |
+| `internal/devices` | Device book ("My Devices"): named address book, ICMPv6 reachability, hosts export. |
+| `internal/network` | Membership: network key, ed25519 signed roster (canonical JSON), join/approve/revoke, owner key backup/import. |
+| `internal/firewall` | Membership enforcement: default-deny `ygg0` chain scoped to member addresses (nftables/netlink). |
+| `internal/admins` | Remote-admin device tokens: mint/verify/revoke address-bound bearer tokens, audit log. |
 
 ### Admin socket protocol
 
@@ -88,9 +91,10 @@ request : {"keepalive": false, "request": "getSelf", "arguments": {...}}
 reply   : {"request": {...}, "response": {...}, "status": "success"}
 ```
 
-`YggdrasilSocket.send_command()` returns the `response` payload or raises on a
-non-`success` status / unreachable socket. Used for `getSelf`, `getPeers`,
-`addPeer`, `removePeer`.
+`yggadmin.Client.Send()` returns the `response` payload or an error on a
+non-`success` status / unreachable socket (a connectivity failure maps to HTTP
+503, a protocol error to 502). Used for `getSelf`, `getPeers`, `addPeer`,
+`removePeer`.
 
 ---
 
@@ -236,21 +240,26 @@ name resolution.
 ```
 .
 ├── docker-compose.yml          # Orchestrates the node + app (host networking)
-├── Dockerfile                  # Multi-stage: Next.js build + Python runtime
+├── Dockerfile                  # Multi-stage: Next.js build + Go build → distroless
 ├── start.sh                    # Convenience launcher
+├── scripts/gate.sh             # CI gate: fmt, build, vet, test, govulncheck, staticcheck
+├── go.mod
 ├── yggdrasil/
 │   ├── Dockerfile              # Wraps the official Yggdrasil image
 │   └── entrypoint.sh           # Generates/pins config on first boot
+├── cmd/ratatoskrd/             # Backend entrypoint (main.go)
+├── internal/
+│   ├── server/                 # HTTP API + static serving + route guards
+│   ├── yggadmin/               # Yggdrasil admin-socket client
+│   ├── yggconf/                # yggdrasil.conf read/write
+│   ├── network/                # Membership: keys, ed25519 signed roster
+│   ├── admins/                 # Remote-admin device tokens (mesh management)
+│   ├── firewall/               # Membership enforcement (ygg0 default-deny, nftables)
+│   ├── exitnode/               # Exit gateway + client-side exit routing
+│   ├── devices/                # Device book + reachability + hosts export
+│   └── config/                 # Env-driven configuration
 ├── backend/
-│   ├── app.py                  # Flask API + static serving + admin socket
-│   ├── network.py              # Membership: keys, signed roster, join/approve
-│   ├── admins.py               # Remote-admin device tokens (mesh management)
-│   ├── firewall.py             # Membership enforcement (ygg0 default-deny)
-│   ├── exit_node.py            # Exit gateway + client-side exit routing
-│   ├── devices.py              # Device book + reachability + hosts export
-│   ├── requirements.txt
-│   ├── test_app.py             # Unit tests
-│   └── API.md                  # Full API reference
+│   └── API.md                  # Full API reference (HTTP contract)
 └── frontend/
     └── src/
         ├── app/                # Pages: dashboard, peers, devices, network, settings

@@ -1,0 +1,27 @@
+{
+  "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "network_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+  "body": {
+    "network_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+    "version": 1,
+    "updated": "2026-01-03T00:00:00+00:00",
+    "members": [
+      {
+        "name": "Owner",
+        "ygg_address": "200:1111::1",
+        "node_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "role": "owner",
+        "added": "2026-01-01T00:00:00+00:00"
+      },
+      {
+        "name": "Caf\u00e9 \u2615",
+        "ygg_address": "201:2222::2",
+        "node_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "role": "member",
+        "added": "2026-01-02T00:00:00+00:00"
+      }
+    ]
+  },
+  "canonical": "{\"members\":[{\"added\":\"2026-01-01T00:00:00+00:00\",\"name\":\"Owner\",\"node_key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"role\":\"owner\",\"ygg_address\":\"200:1111::1\"},{\"added\":\"2026-01-02T00:00:00+00:00\",\"name\":\"Caf\\u00e9 \\u2615\",\"node_key\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"role\":\"member\",\"ygg_address\":\"201:2222::2\"}],\"network_id\":\"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\",\"updated\":\"2026-01-03T00:00:00+00:00\",\"version\":1}",
+  "signature": "3678d2ab997a9393d414017bcdfae4616e8806e8a5b645b52d0658069497f623e7918e621a726ad0e9ce77ce229aff1fa5afb295449fbd9fb9f91bfde76a1302"
+}

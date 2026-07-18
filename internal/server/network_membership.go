@@ -1,0 +1,259 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/tdhlabs/ratatoskr/internal/firewall"
+	"github.com/tdhlabs/ratatoskr/internal/network"
+	"github.com/tdhlabs/ratatoskr/internal/yggconf"
+)
+
+func (s *Server) netStatusJSON(w http.ResponseWriter, code int) {
+	writeJSON(w, code, network.PublicStatus(network.LoadState(s.cfg.NetworkStateFile)))
+}
+
+// handleNetworkInvite returns the owner's invite payload. requireAdmin.
+func (s *Server) handleNetworkInvite(w http.ResponseWriter, r *http.Request) {
+	inv, err := network.Invite(network.LoadState(s.cfg.NetworkStateFile))
+	if err != nil {
+		netError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, inv)
+}
+
+// handleNetworkJoin pins a network from an invite and asks the owner to join,
+// over the mesh. requireAdmin.
+func (s *Server) handleNetworkJoin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NetworkID    string `json:"network_id"`
+		OwnerAddress string `json:"owner_address"`
+		Name         string `json:"name"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	if body.NetworkID == "" || body.OwnerAddress == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "network_id and owner_address are required"})
+		return
+	}
+	address, key, err := s.selfIdentity()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Could not read node identity: " + err.Error()})
+		return
+	}
+	name := body.Name
+	if name == "" {
+		name = "device"
+	}
+	if _, err := network.Join(s.cfg.NetworkStateFile, body.NetworkID, body.OwnerAddress, name, address, key); err != nil {
+		netError(w, err)
+		return
+	}
+
+	// Send the join request to the owner over the mesh.
+	payload, _ := json.Marshal(map[string]any{"name": name, "ygg_address": address, "node_key": key})
+	url := fmt.Sprintf("http://[%s]:%d/api/network/join-request", body.OwnerAddress, s.commanderPort())
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Post(url, "application/json", bytes.NewReader(payload))
+	if err != nil || resp.StatusCode >= 400 {
+		warn := "owner returned an error"
+		if err != nil {
+			warn = err.Error()
+		}
+		if resp != nil {
+			resp.Body.Close()
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"status": "pinned", "warning": "Could not reach owner to request join: " + warn,
+		})
+		return
+	}
+	resp.Body.Close()
+	writeJSON(w, http.StatusOK, withStatus("requested", network.PublicStatus(network.LoadState(s.cfg.NetworkStateFile))))
+}
+
+// handleNetworkRoster serves the signed roster for members to sync. Open.
+func (s *Server) handleNetworkRoster(w http.ResponseWriter, r *http.Request) {
+	roster, _ := network.LoadState(s.cfg.NetworkStateFile)["roster"].(map[string]any)
+	if roster == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "No roster available"})
+		return
+	}
+	writeJSON(w, http.StatusOK, roster)
+}
+
+func (s *Server) handleNetworkApprove(w http.ResponseWriter, r *http.Request) {
+	s.networkMutate(w, r, func(nodeKey string) error {
+		if _, err := network.Approve(s.cfg.NetworkStateFile, nodeKey); err != nil {
+			return err
+		}
+		return s.reapplyEnforcement(network.LoadState(s.cfg.NetworkStateFile))
+	})
+}
+
+func (s *Server) handleNetworkDeny(w http.ResponseWriter, r *http.Request) {
+	s.networkMutate(w, r, func(nodeKey string) error {
+		_, err := network.Deny(s.cfg.NetworkStateFile, nodeKey)
+		return err
+	})
+}
+
+func (s *Server) handleNetworkRevoke(w http.ResponseWriter, r *http.Request) {
+	s.networkMutate(w, r, func(nodeKey string) error {
+		if _, err := network.Revoke(s.cfg.NetworkStateFile, nodeKey); err != nil {
+			return err
+		}
+		return s.reapplyEnforcement(network.LoadState(s.cfg.NetworkStateFile))
+	})
+}
+
+// networkMutate handles the {node_key} -> op -> public_status pattern shared by
+// approve/deny/revoke. A network.NetworkError maps to 400; anything else to 500.
+func (s *Server) networkMutate(w http.ResponseWriter, r *http.Request, op func(nodeKey string) error) {
+	var body struct {
+		NodeKey string `json:"node_key"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	if err := op(body.NodeKey); err != nil {
+		var ne *network.NetworkError
+		if errors.As(err, &ne) {
+			netError(w, err)
+		} else {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		}
+		return
+	}
+	s.netStatusJSON(w, http.StatusOK)
+}
+
+// handleNetworkSync pulls the signed roster from the owner and applies it.
+// requireAdmin.
+func (s *Server) handleNetworkSync(w http.ResponseWriter, r *http.Request) {
+	state := network.LoadState(s.cfg.NetworkStateFile)
+	if network.PublicStatus(state)["role"] != network.RoleMember {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Only members sync"})
+		return
+	}
+	ownerAddress, _ := state["owner_address"].(string)
+	url := fmt.Sprintf("http://[%s]:%d/api/network/roster", ownerAddress, s.commanderPort())
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil || resp.StatusCode >= 400 {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "Could not reach owner"})
+		return
+	}
+	defer resp.Body.Close()
+	var roster map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&roster); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "Could not reach owner"})
+		return
+	}
+	if _, err := network.ApplySyncedRoster(s.cfg.NetworkStateFile, roster); err != nil {
+		netError(w, err)
+		return
+	}
+	s.reapplyEnforcement(network.LoadState(s.cfg.NetworkStateFile))
+	s.netStatusJSON(w, http.StatusOK)
+}
+
+// handleNetworkPrivateMode toggles private-network mode (config-level peering
+// lock). requireAdmin.
+func (s *Server) handleNetworkPrivateMode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	state := network.LoadState(s.cfg.NetworkStateFile)
+	if network.PublicStatus(state)["role"] == network.RoleNone {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Join or create a network first"})
+		return
+	}
+	memberKeys := []string{}
+	if roster, ok := state["roster"].(map[string]any); ok {
+		if members, ok := roster["members"].([]any); ok {
+			for _, m := range members {
+				if mm, ok := m.(map[string]any); ok {
+					if k, _ := mm["node_key"].(string); k != "" {
+						memberKeys = append(memberKeys, k)
+					}
+				}
+			}
+		}
+	}
+	if !s.applyPrivateMode(body.Enabled, memberKeys) {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Could not update node config"})
+		return
+	}
+	state["private_mode"] = body.Enabled
+	network.SaveState(s.cfg.NetworkStateFile, state)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "private_mode_updated", "enabled": body.Enabled,
+		"note": "Applies on node restart; membership firewall is immediate.",
+	})
+}
+
+// handleNetworkImportKey makes this node a co-owner by importing the key. localOnly.
+func (s *Server) handleNetworkImportKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NetworkPrivkey string         `json:"network_privkey"`
+		Name           string         `json:"name"`
+		Roster         map[string]any `json:"roster"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	if body.NetworkPrivkey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "network_privkey is required"})
+		return
+	}
+	address, key, err := s.selfIdentity()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "Could not read node identity: " + err.Error()})
+		return
+	}
+	name := body.Name
+	if name == "" {
+		name = "admin"
+	}
+	if _, err := network.ImportKey(s.cfg.NetworkStateFile, body.NetworkPrivkey, name, address, key, body.Roster); err != nil {
+		netError(w, err)
+		return
+	}
+	s.netStatusJSON(w, http.StatusCreated)
+}
+
+// handleNetworkLeave leaves the network and tears down enforcement. requireAdmin.
+func (s *Server) handleNetworkLeave(w http.ResponseWriter, r *http.Request) {
+	firewall.Clear() // best-effort
+	res, err := network.Leave(s.cfg.NetworkStateFile)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// applyPrivateMode sets/clears AllowedPublicKeys (and drops public Peers) in the
+// Yggdrasil config. Takes effect on node restart.
+func (s *Server) applyPrivateMode(enabled bool, memberKeys []string) bool {
+	cfg, err := yggconf.Read(s.cfg.YggdrasilConfig)
+	if err != nil || cfg == nil {
+		return false
+	}
+	if enabled {
+		keys := make([]any, len(memberKeys))
+		for i, k := range memberKeys {
+			keys[i] = k
+		}
+		cfg["AllowedPublicKeys"] = keys
+		cfg["Peers"] = []any{}
+	} else {
+		cfg["AllowedPublicKeys"] = []any{}
+	}
+	return yggconf.Write(s.cfg.YggdrasilConfig, cfg) == nil
+}

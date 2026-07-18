@@ -1,20 +1,13 @@
 # Dependencies
 node_modules/
 frontend/node_modules/
-backend/__pycache__/
-backend/.pytest_cache/
-backend/*.pyc
-backend/*.pyo
-backend/*.pyd
-backend/.Python
-backend/env/
-backend/venv/
 
 # Build outputs
 frontend/.next/
 frontend/out/
 frontend/build/
 frontend/next-env.d.ts
+/ratatoskrd
 
 # IDE
 .vscode/
