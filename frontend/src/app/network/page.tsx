@@ -20,6 +20,7 @@ import {
   createNetwork,
   getNetworkInvite,
   joinNetwork,
+  addPeer,
   approveDevice,
   denyDevice,
   revokeDevice,
@@ -30,6 +31,31 @@ import {
   type NetworkStatus,
   type NetworkInvite,
 } from '@/lib/api';
+import QRScanInput from '@/components/QRScanInput';
+
+interface ScannedInvite {
+  network_id: string;
+  owner_address: string;
+  peering_string?: string;
+}
+
+/** Parses a combined network invite (from handleNetworkInvite's qr_code) out
+ * of scanned or pasted text. Requires at least network_id + owner_address. */
+function parseNetworkInvite(text: string): ScannedInvite | null {
+  try {
+    const obj = JSON.parse(text);
+    if (typeof obj?.network_id === 'string' && typeof obj?.owner_address === 'string') {
+      return {
+        network_id: obj.network_id,
+        owner_address: obj.owner_address,
+        peering_string: typeof obj.peering_string === 'string' ? obj.peering_string : undefined,
+      };
+    }
+  } catch {
+    // Not JSON — ignore; the manual fields below still work.
+  }
+  return null;
+}
 
 export default function NetworkPage() {
   const [status, setStatus] = useState<NetworkStatus | null>(null);
@@ -43,6 +69,8 @@ export default function NetworkPage() {
   const [joinId, setJoinId] = useState('');
   const [joinOwner, setJoinOwner] = useState('');
   const [joinName, setJoinName] = useState('');
+  const [joinPeering, setJoinPeering] = useState('');
+  const [joinWarning, setJoinWarning] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -84,10 +112,44 @@ export default function NetworkPage() {
   const copyInvite = () => {
     if (!invite) return;
     navigator.clipboard.writeText(
-      JSON.stringify({ network_id: invite.network_id, owner_address: invite.owner_address })
+      JSON.stringify({
+        network_id: invite.network_id,
+        owner_address: invite.owner_address,
+        peering_string: invite.peering_string,
+      })
     );
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleScannedInvite = (text: string) => {
+    const parsed = parseNetworkInvite(text);
+    if (!parsed) return;
+    setJoinId(parsed.network_id);
+    setJoinOwner(parsed.owner_address);
+    setJoinPeering(parsed.peering_string ?? '');
+  };
+
+  // One click drives both steps a manual join needs today: peer onto the
+  // underlay mesh (best-effort — a manual entry with no scanned peering
+  // string just skips this), then request network membership. If the peer
+  // hasn't finished connecting yet, joinNetwork's own "pinned" fallback still
+  // saves the intent and reports a warning rather than hard failing.
+  const handleJoin = async () => {
+    setJoinWarning(null);
+    await run(async () => {
+      if (joinPeering) {
+        try {
+          await addPeer(joinPeering);
+          await new Promise((r) => setTimeout(r, 1500)); // let the peer connection establish
+        } catch {
+          // Best-effort: maybe already peered, or public mesh routing already
+          // reaches the owner. Fall through to the join request either way.
+        }
+      }
+      const result = await joinNetwork(joinId.trim(), joinOwner.trim(), joinName || 'device');
+      if (result.warning) setJoinWarning(result.warning);
+    });
   };
 
   useEffect(() => {
@@ -150,37 +212,50 @@ export default function NetworkPage() {
                 <h2 className="text-lg font-medium text-slate-900">Join a network</h2>
               </div>
               <p className="text-sm text-slate-600 mb-4">
-                Paste an invite from the owner. They will see your request and approve it.
+                Scan or paste an invite from the owner — it peers you onto the mesh and
+                sends the join request in one step. They&apos;ll see it and approve it.
               </p>
-              <input
-                type="text"
-                value={joinName}
-                onChange={(e) => setJoinName(e.target.value)}
-                placeholder="This device's name"
-                className="w-full mb-2 px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm"
-              />
-              <input
-                type="text"
-                value={joinId}
-                onChange={(e) => setJoinId(e.target.value)}
-                placeholder="Network ID"
-                className="w-full mb-2 px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono text-xs"
-              />
-              <input
-                type="text"
-                value={joinOwner}
-                onChange={(e) => setJoinOwner(e.target.value)}
-                placeholder="Owner address (200:…)"
-                className="w-full mb-3 px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono text-xs"
-              />
-              <button
-                onClick={() => run(() => joinNetwork(joinId.trim(), joinOwner.trim(), joinName || 'device'))}
-                disabled={busy || !joinId.trim() || !joinOwner.trim()}
-                className="w-full bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 font-medium py-2 px-4 rounded-lg transition-colors flex items-center justify-center space-x-2"
-              >
-                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-                <span>Request to Join</span>
-              </button>
+
+              <div className="mb-4">
+                <QRScanInput
+                  onDecode={handleScannedInvite}
+                  pastePlaceholder='{"network_id":"...","owner_address":"200:...","peering_string":"tls://..."}'
+                />
+              </div>
+
+              <div className="border-t border-slate-200 pt-4">
+                <p className="text-xs text-slate-500 mb-2">Or fill it in yourself:</p>
+                <input
+                  type="text"
+                  value={joinName}
+                  onChange={(e) => setJoinName(e.target.value)}
+                  placeholder="This device's name"
+                  className="w-full mb-2 px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm"
+                />
+                <input
+                  type="text"
+                  value={joinId}
+                  onChange={(e) => setJoinId(e.target.value)}
+                  placeholder="Network ID"
+                  className="w-full mb-2 px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono text-xs"
+                />
+                <input
+                  type="text"
+                  value={joinOwner}
+                  onChange={(e) => setJoinOwner(e.target.value)}
+                  placeholder="Owner address (200:…)"
+                  className="w-full mb-3 px-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono text-xs"
+                />
+                {joinWarning && <p className="text-xs text-amber-600 mb-3">{joinWarning}</p>}
+                <button
+                  onClick={handleJoin}
+                  disabled={busy || !joinId.trim() || !joinOwner.trim()}
+                  className="w-full bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 font-medium py-2 px-4 rounded-lg transition-colors flex items-center justify-center space-x-2"
+                >
+                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                  <span>Request to Join</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -205,6 +280,7 @@ export default function NetworkPage() {
                   onClick={() => {
                     if (window.confirm('Leave this network and disable enforcement?')) {
                       run(() => leaveNetwork());
+                      setJoinWarning(null);
                     }
                   }}
                   className="text-sm text-slate-400 hover:text-red-500 flex items-center space-x-1"
@@ -219,10 +295,19 @@ export default function NetworkPage() {
                 {status.member_count} member{status.member_count !== 1 ? 's' : ''} · roster v{status.roster_version}
               </div>
 
+              {role === 'member' && joinWarning && (
+                <div className="mt-4 bg-amber-50 border border-amber-200 rounded-lg p-3">
+                  <p className="text-xs text-amber-800">
+                    Joined locally, but the request may not have reached the owner yet:{' '}
+                    {joinWarning} Try &quot;Sync roster&quot; once connectivity improves.
+                  </p>
+                </div>
+              )}
+
               {role === 'member' && (
                 <div className="mt-4 flex items-center space-x-3">
                   <button
-                    onClick={() => run(() => syncNetwork())}
+                    onClick={() => run(async () => { await syncNetwork(); setJoinWarning(null); })}
                     disabled={busy}
                     className="bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-medium py-2 px-4 rounded-lg flex items-center space-x-2"
                   >
@@ -242,16 +327,25 @@ export default function NetworkPage() {
             {role === 'owner' && invite && (
               <div className="bg-white border border-slate-200 rounded-lg p-6 shadow-sm">
                 <h3 className="text-sm font-medium text-slate-900 mb-2">Invite</h3>
-                <p className="text-xs text-slate-500 mb-3">
-                  Share this with a device so it can request to join.
+                <p className="text-xs text-slate-500 mb-4">
+                  One scan does it all — peers the device onto the mesh and sends the join
+                  request.
                 </p>
+                {invite.qr_code && (
+                  <div className="flex justify-center mb-4">
+                    <div className="bg-white p-3 rounded-lg border-2 border-slate-200">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={invite.qr_code} alt="Network invite QR code" className="w-48 h-48" />
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center space-x-2">
                   <code className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono text-xs text-slate-700 truncate">
                     {invite.network_id}
                   </code>
                   <button
                     onClick={copyInvite}
-                    className="p-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg"
+                    className="p-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg flex-shrink-0"
                     title="Copy invite"
                   >
                     {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
@@ -260,6 +354,16 @@ export default function NetworkPage() {
                 <div className="text-xs text-slate-500 mt-2">
                   Owner address: <span className="font-mono">{invite.owner_address}</span>
                 </div>
+                {invite.peering_string && (
+                  <div className="text-xs text-slate-500 mt-1">
+                    Peering: <span className="font-mono">{invite.peering_string}</span>
+                  </div>
+                )}
+                {invite.note && (
+                  <div className="mt-3 bg-amber-50 border border-amber-200 rounded-lg p-3">
+                    <p className="text-xs text-amber-800">{invite.note}</p>
+                  </div>
+                )}
               </div>
             )}
 

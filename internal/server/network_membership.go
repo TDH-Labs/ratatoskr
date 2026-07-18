@@ -17,13 +17,32 @@ func (s *Server) netStatusJSON(w http.ResponseWriter, code int) {
 	writeJSON(w, code, network.PublicStatus(network.LoadState(s.cfg.NetworkStateFile)))
 }
 
-// handleNetworkInvite returns the owner's invite payload. requireAdmin.
+// handleNetworkInvite returns the owner's combined invite payload: everything
+// a new device needs in one QR/link — the peering string to get onto the
+// underlay mesh, plus the network_id/owner_address to request membership.
+// Scanning one code (or opening one link) can drive both steps instead of the
+// two separate manual ones (Peers → Share Invite, then Network → paste IDs).
+// requireAdmin.
 func (s *Server) handleNetworkInvite(w http.ResponseWriter, r *http.Request) {
 	inv, err := network.Invite(network.LoadState(s.cfg.NetworkStateFile))
 	if err != nil {
 		netError(w, err)
 		return
 	}
+
+	peering, _, _, note := s.peeringInfo()
+	inv["peering_string"] = peering
+	if note != nil {
+		inv["note"] = note
+	}
+
+	combined, _ := json.Marshal(map[string]any{
+		"network_id":     inv["network_id"],
+		"owner_address":  inv["owner_address"],
+		"peering_string": peering,
+	})
+	inv["qr_code"] = qrDataURI(string(combined))
+
 	writeJSON(w, http.StatusOK, inv)
 }
 
