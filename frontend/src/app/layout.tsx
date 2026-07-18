@@ -5,6 +5,7 @@ import Sidebar from "@/components/Sidebar";
 import MobileNav from "@/components/MobileNav";
 import MobileHeader from "@/components/MobileHeader";
 import PWARegister from "@/components/PWARegister";
+import RemoteBanner from "@/components/RemoteBanner";
 
 const inter = Inter({ subsets: ["latin"] });
 
@@ -47,6 +48,9 @@ export default function RootLayout({
           <div className="flex-1 flex flex-col overflow-hidden">
             {/* Mobile brand header (hidden on md+) */}
             <MobileHeader />
+
+            {/* Shown on every page whenever a remote node is configured */}
+            <RemoteBanner />
 
             {/* Main scroll area. Extra bottom padding on mobile clears the
                 fixed bottom tab bar (plus the safe-area inset). */}

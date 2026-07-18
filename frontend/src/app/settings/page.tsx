@@ -1,15 +1,18 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { 
-  Shield, 
-  AlertTriangle, 
+import Link from 'next/link';
+import {
+  Shield,
+  AlertTriangle,
   Info,
   Loader2,
   Check,
-  X
+  X,
+  Wifi,
+  ChevronRight
 } from 'lucide-react';
-import { setExitNode, getExitNode } from '@/lib/api';
+import { setExitNode, getExitNode, getRemoteConfig, onRemoteConfigChange } from '@/lib/api';
 import AdminDevices from '@/components/AdminDevices';
 
 export default function SettingsPage() {
@@ -18,6 +21,13 @@ export default function SettingsPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [remoteBaseUrl, setRemoteBaseUrl] = useState('');
+
+  useEffect(() => {
+    setRemoteBaseUrl(getRemoteConfig().baseUrl);
+    // Covers disconnecting from the RemoteBanner while already on this page.
+    return onRemoteConfigChange(() => setRemoteBaseUrl(getRemoteConfig().baseUrl));
+  }, []);
 
   // Load initial state
   useEffect(() => {
@@ -212,6 +222,25 @@ export default function SettingsPage() {
             </div>
           </div>
         </div>
+
+        {/* Connect to a different node (use a pairing token issued elsewhere) */}
+        <Link
+          href="/connect"
+          className="mt-6 bg-white border border-slate-200 rounded-lg shadow-sm p-6 flex items-center justify-between hover:border-emerald-300 transition-colors"
+        >
+          <div className="flex items-center space-x-3">
+            <Wifi className="w-6 h-6 text-slate-600" />
+            <div>
+              <h2 className="text-lg font-medium text-slate-900">Connect to a Node</h2>
+              <p className="text-sm text-slate-600 mt-1">
+                {remoteBaseUrl
+                  ? `Currently controlling a remote node: ${remoteBaseUrl}`
+                  : "Use a pairing token to control a different node's dashboard"}
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-slate-400 flex-shrink-0" />
+        </Link>
 
         {/* Remote admin devices (pair a phone to manage this node over the mesh) */}
         <AdminDevices />

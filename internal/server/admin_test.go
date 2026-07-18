@@ -74,6 +74,25 @@ func TestEnrollmentLoopbackOnly(t *testing.T) {
 	}
 }
 
+// The pairing QR encodes {base_url, token} so a phone can import a "Connect to
+// a node" config without hand-typing the credential.
+func TestAdminAddIncludesPairingQR(t *testing.T) {
+	srv := adminServer(t)
+	code, body := call(t, srv, http.MethodPost, "/api/admin/devices",
+		`{"name":"phone","address":"200:2222::2"}`, loopback, "")
+	if code != http.StatusCreated {
+		t.Fatalf("enroll: want 201, got %d (%v)", code, body)
+	}
+	qr, _ := body["pairing_qr"].(string)
+	if !strings.HasPrefix(qr, "data:image/png;base64,") {
+		t.Errorf("pairing_qr = %q, want a PNG data URI", qr)
+	}
+	baseURL, _ := body["base_url"].(string)
+	if baseURL == "" {
+		t.Error("base_url should be populated when node identity is available")
+	}
+}
+
 // ports test_enroll_then_admin_over_mesh
 func TestEnrollThenAdminOverMesh(t *testing.T) {
 	srv := adminServer(t)
