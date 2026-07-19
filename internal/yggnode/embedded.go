@@ -13,6 +13,8 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ipv6rwc"
+	"github.com/yggdrasil-network/yggdrasil-go/src/tun"
 	"github.com/yggdrasil-network/yggdrasil-go/src/version"
 )
 
@@ -28,7 +30,11 @@ var errEmbeddedNotWired = errors.New(
 // the in-process kernel TUN (so the host firewall/exit-node/device paths keep
 // working) lands in Phase 3. See EMBED_PROGRESS.md.
 type EmbeddedNode struct {
-	core *core.Core
+	core   *core.Core
+	logger core.Logger
+	ifName string // from config IfName; "none"/"dummy" ⇒ no kernel interface
+	ifMTU  uint64 // from config IfMTU; 0 ⇒ platform default
+	tun    *tun.TunAdapter
 }
 
 // embeddedBuild* mirror the pinned yggdrasil-go module version and are reported
@@ -71,7 +77,52 @@ func NewEmbeddedNode(configPath string, logger core.Logger) (*EmbeddedNode, erro
 	if err != nil {
 		return nil, err
 	}
-	return &EmbeddedNode{core: c}, nil
+	return &EmbeddedNode{
+		core:   c,
+		logger: logger,
+		ifName: cfg.IfName,
+		ifMTU:  cfg.IfMTU,
+	}, nil
+}
+
+// StartTUN brings up the in-process kernel TUN wired to the core's packet
+// interface, so the host's membership firewall, exit-node gateway and device
+// reachability keep operating on a real interface (scope B — see
+// EMBED_PROGRESS.md). The interface name and MTU come from the loaded config
+// (IfName/IfMTU). Requires NET_ADMIN at runtime.
+//
+// An IfName of "none" or "dummy" deliberately runs the core WITHOUT creating a
+// kernel interface (userspace-only) — upstream's own convention — which needs
+// no privilege and is how this path is exercised off-Linux. Calling twice is a
+// no-op.
+func (n *EmbeddedNode) StartTUN() error {
+	if n.core == nil {
+		return errEmbeddedNotWired
+	}
+	if n.tun != nil {
+		return nil
+	}
+	name := n.ifName
+	if name == "" {
+		name = "auto" // yggdrasil convention: pick an interface name automatically
+	}
+	mtu := n.ifMTU
+	if mtu == 0 {
+		mtu = tun.DefaultMTU()
+	}
+	rwc := ipv6rwc.NewReadWriteCloser(n.core)
+	adapter, err := tun.New(rwc, n.logger, tun.InterfaceName(name), tun.InterfaceMTU(mtu))
+	if err != nil {
+		return fmt.Errorf("start TUN %q: %w", name, err)
+	}
+	n.tun = adapter
+	return nil
+}
+
+// TUNStarted reports whether a kernel TUN interface is currently open (false for
+// the "none"/"dummy" userspace path even after StartTUN).
+func (n *EmbeddedNode) TUNStarted() bool {
+	return n.tun != nil && n.tun.IsStarted()
 }
 
 // LoadNodeConfig parses a Yggdrasil JSON/HJSON config (as written on disk by the
@@ -120,12 +171,18 @@ func coreFromConfig(cfg *config.NodeConfig, logger core.Logger) (*core.Core, err
 	return core.New(cfg.Certificate, logger, options...)
 }
 
-// Close stops the embedded core, releasing its goroutines and listeners.
+// Close stops the TUN (if started) and the embedded core, releasing their
+// goroutines, listeners and — where applicable — the kernel interface.
 func (n *EmbeddedNode) Close() error {
+	var err error
+	if n.tun != nil {
+		err = n.tun.Stop()
+		n.tun = nil
+	}
 	if n.core != nil {
 		n.core.Stop()
 	}
-	return nil
+	return err
 }
 
 // Self reproduces the getSelf admin response: address/key/subnet from the core's

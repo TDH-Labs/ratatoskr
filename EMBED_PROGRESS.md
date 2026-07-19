@@ -255,11 +255,29 @@ pattern — never assume TUN/netstack works from a compile alone.
   so we fall back to `yggdrasil` / the pinned `0.5.14`; Phase 8 can inject real
   values via `-ldflags`. **⏳ Live "forms a real session" validation deferred to
   the Umbrel run (see Pending live validation below).**
-- [ ] **3. In-process kernel TUN (`src/tun`).** Create `ygg0` in-process so
+- [x] **3. In-process kernel TUN (`src/tun`).** Create `ygg0` in-process so
   `internal/firewall`/`exitnode`/`devices` keep operating on a real interface.
   Honor `IfName`/MTU from config. **GATE + Live Linux:** TUN comes up with the
   derived address; ICMPv6 ping over mesh works; firewall integration test still
   passes against the embedded `ygg0`.
+  _Result (2026-07-18):_ `EmbeddedNode.StartTUN()` wires `src/tun` to the core
+  via `ipv6rwc.NewReadWriteCloser(core)` with `tun.InterfaceName`/`InterfaceMTU`
+  from the config's `IfName`/`IfMTU` (mirrors upstream `cmd/yggdrasil`); `Close()`
+  stops the TUN before the core; `TUNStarted()` reports interface state. TUN is
+  **opt-in** (Phase 2 identity/peers still work without it, and the scope-(A)
+  userspace path is `IfName:"none"`/`"dummy"` — upstream's convention, which
+  `tun.New` honors by running the packet queue with no kernel interface).
+  `src/tun`+`ipv6rwc` compile cross-platform (they have a `tun_darwin.go`), so no
+  build tag needed; both `go build` and `GOOS=linux GOARCH=amd64 go build` green.
+  Deps grew: `wireguard/tun`, `wintun`, `gvisor` (transitive) — **govulncheck
+  still 0 called vulns**, staticcheck clean. **Unit tests (macOS):** `StartTUN`
+  with `IfName:"none"` succeeds without privilege, is idempotent, opens no kernel
+  interface (`TUNStarted()==false`), identity/peers keep working; zero-value
+  guarded. **Live integration test written & compiled** (`integration_linux_test.go`,
+  `//go:build linux && integration`): `TestLiveEmbeddedSession` (two in-process
+  nodes peer over loopback TLS — real session, no internet/privilege) and
+  `TestLiveEmbeddedTUN` (real `yggtest0` comes up with the derived address, gone
+  after Close — needs NET_ADMIN). Compiles for linux/amd64; **⏳ run on Umbrel.**
 - [ ] **4. Inbound listen + multicast parity.** Replicate the entrypoint's pins
   (`Listen` inbound listener for invites, multicast LAN discovery). **GATE:**
   invite/peering path works against the embedded node; `/api/invite` unchanged.
@@ -304,11 +322,13 @@ their live "it actually works on a real kernel/mesh" proof runs on the user's
 Umbrel server (`GOOS=linux GOARCH=amd64`), mirroring how the Python→Go port
 batched its Linux validation. Tracked here until executed:
 
-- [ ] **P2 live:** embedded node forms a real session with one public peer;
-  `Self()` reports the node's real mesh identity; `Peers()` shows the peer `up`.
-- [ ] **P3 live:** in-process kernel TUN (`ygg0`) comes up with the derived
-  address; ICMPv6 ping over mesh; `internal/firewall` integration test passes
-  against the embedded `ygg0`.
+- [ ] **P2 live:** embedded node forms a real session; `Peers()` shows a peer
+  `up`. _Test ready:_ `go test -tags integration -run TestLiveEmbeddedSession
+  ./internal/yggnode/` (self-contained, no internet/privilege).
+- [ ] **P3 live:** in-process kernel TUN comes up with the derived address and is
+  removed on Close; `internal/firewall` integration test passes against a real
+  `ygg0`. _Test ready:_ `go test -tags integration -run TestLiveEmbeddedTUN
+  ./internal/yggnode/` (needs NET_ADMIN / privileged container).
 - [ ] **P4 live:** inbound Listen + multicast discovery; `/api/invite` peering.
 - [ ] **P6 live:** two-node — embedded node peers with a standalone official
   node; join/approve/roster-sync/firewall across them (interop hard requirement).
@@ -319,8 +339,8 @@ confirmed; access mechanism = direct SSH).
 ## Blockers
 _Note anything that stops an iteration from reaching green._
 
-- (none — §0/§Scope/§Cadence signed off; Phases 1–2 green. Next: Phase 3,
-  in-process kernel TUN via `src/tun` + `ipv6rwc.NewReadWriteCloser(core)`.)
+- (none — §0/§Scope/§Cadence signed off; Phases 1–3 green (P2/P3 live runs
+  pending Umbrel). Next: Phase 4, inbound `Listen` + multicast discovery parity.)
 
 ## Completion
 _(to be written when all boxes are checked)_

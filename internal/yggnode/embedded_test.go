@@ -115,6 +115,57 @@ func TestEmbeddedAddPeerValidatesURI(t *testing.T) {
 	}
 }
 
+// nodeWithIfName writes a config with the given IfName and a fixed key, then
+// builds a started node (closed via t.Cleanup).
+func nodeWithIfName(t *testing.T, ifname string) *EmbeddedNode {
+	t.Helper()
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i + 7)
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	path := filepath.Join(t.TempDir(), "yggdrasil.conf")
+	conf := `{"PrivateKey":"` + hex.EncodeToString(priv) + `","Peers":[],"Listen":[],"AdminListen":"none","IfName":"` + ifname + `"}`
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	node, err := NewEmbeddedNode(path, NewLogger(io.Discard))
+	if err != nil {
+		t.Fatalf("NewEmbeddedNode: %v", err)
+	}
+	t.Cleanup(func() { node.Close() })
+	return node
+}
+
+// StartTUN with IfName "none" wires the TUN adapter WITHOUT opening a kernel
+// interface — the cross-platform userspace path (no NET_ADMIN). It must be
+// idempotent, must not report a started interface, and identity/peers must keep
+// working. Creating a real ygg0 is validated live on the Umbrel host.
+func TestEmbeddedStartTUNNoneIsUserspace(t *testing.T) {
+	node := nodeWithIfName(t, "none")
+
+	if err := node.StartTUN(); err != nil {
+		t.Fatalf("StartTUN(none): %v", err)
+	}
+	if node.TUNStarted() {
+		t.Error("IfName none must not open a kernel interface")
+	}
+	if err := node.StartTUN(); err != nil {
+		t.Fatalf("StartTUN not idempotent: %v", err)
+	}
+	if _, err := node.Self(); err != nil {
+		t.Fatalf("Self after StartTUN: %v", err)
+	}
+}
+
+// StartTUN on a zero-value node is guarded, not a panic.
+func TestEmbeddedStartTUNZeroValueGuarded(t *testing.T) {
+	var n EmbeddedNode
+	if err := n.StartTUN(); err == nil {
+		t.Error("zero-value StartTUN should error")
+	}
+}
+
 // A zero-value node (no core) returns the guard error rather than panicking.
 func TestEmbeddedZeroValueGuarded(t *testing.T) {
 	var n EmbeddedNode
