@@ -368,8 +368,9 @@ reuse by later phases.
 ## Blockers
 _Note anything that stops an iteration from reaching green._
 
-- (none — §0/§Scope/§Cadence signed off; Phases 1–3 green (P2/P3 live runs
-  pending Umbrel). Next: Phase 4, inbound `Listen` + multicast discovery parity.)
+- (none — §0/§Scope/§Cadence signed off; Phases 1–3 green, including P2/P3 live
+  validation on Umbrel (2026-07-19). Next: Phase 4, inbound `Listen` + multicast
+  discovery parity.)
 
 ## Completion
 _(to be written when all boxes are checked)_
