@@ -166,6 +166,58 @@ func TestEmbeddedStartTUNZeroValueGuarded(t *testing.T) {
 	}
 }
 
+// nodeWithMulticastRegex writes a config with a fixed key and a single
+// MulticastInterfaces entry using the given regex, then builds a started node
+// (closed via t.Cleanup).
+func nodeWithMulticastRegex(t *testing.T, regex string) *EmbeddedNode {
+	t.Helper()
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i + 13)
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	path := filepath.Join(t.TempDir(), "yggdrasil.conf")
+	conf := `{"PrivateKey":"` + hex.EncodeToString(priv) + `","Peers":[],"Listen":[],` +
+		`"AdminListen":"none","IfName":"none","MulticastInterfaces":[` +
+		`{"Regex":"` + regex + `","Beacon":true,"Listen":true,"Port":0,"Priority":0}]}`
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	node, err := NewEmbeddedNode(path, NewLogger(io.Discard))
+	if err != nil {
+		t.Fatalf("NewEmbeddedNode: %v", err)
+	}
+	t.Cleanup(func() { node.Close() })
+	return node
+}
+
+// StartMulticast with a regex that matches no real interface is hermetic (no
+// socket bound to any actual interface) but exercises the full config->options
+// mapping. Live LAN discovery against real interfaces is validated on Umbrel.
+func TestEmbeddedStartMulticastNoMatchingInterface(t *testing.T) {
+	node := nodeWithMulticastRegex(t, "^nonexistent-iface-999$")
+	if err := node.StartMulticast(); err != nil {
+		t.Fatalf("StartMulticast: %v", err)
+	}
+	if err := node.StartMulticast(); err != nil {
+		t.Fatalf("StartMulticast not idempotent: %v", err)
+	}
+}
+
+func TestEmbeddedStartMulticastInvalidRegex(t *testing.T) {
+	node := nodeWithMulticastRegex(t, "[invalid(regex")
+	if err := node.StartMulticast(); err == nil {
+		t.Error("StartMulticast accepted an invalid regex")
+	}
+}
+
+func TestEmbeddedStartMulticastZeroValueGuarded(t *testing.T) {
+	var n EmbeddedNode
+	if err := n.StartMulticast(); err == nil {
+		t.Error("zero-value StartMulticast should error")
+	}
+}
+
 // A zero-value node (no core) returns the guard error rather than panicking.
 func TestEmbeddedZeroValueGuarded(t *testing.T) {
 	var n EmbeddedNode

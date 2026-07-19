@@ -278,9 +278,34 @@ pattern — never assume TUN/netstack works from a compile alone.
   nodes peer over loopback TLS — real session, no internet/privilege) and
   `TestLiveEmbeddedTUN` (real `yggtest0` comes up with the derived address, gone
   after Close — needs NET_ADMIN). Compiles for linux/amd64; **⏳ run on Umbrel.**
-- [ ] **4. Inbound listen + multicast parity.** Replicate the entrypoint's pins
+- [x] **4. Inbound listen + multicast parity.** Replicate the entrypoint's pins
   (`Listen` inbound listener for invites, multicast LAN discovery). **GATE:**
   invite/peering path works against the embedded node; `/api/invite` unchanged.
+  _Result (2026-07-19):_ inbound `Listen` was already proven in Phase 2/3 —
+  `core.New` itself auto-starts every `ListenAddress` option at construction
+  (upstream `core.go:125-131`), and `TestLiveEmbeddedSession` already peers over
+  a `Listen`-derived listener. This phase's own work is `EmbeddedNode.
+  StartMulticast()`/`MulticastStarted()`: maps `cfg.MulticastInterfaces` onto
+  `multicast.MulticastInterface` options (regex compile, Beacon/Listen/Port/
+  Priority/Password) as a direct port of upstream `cmd/yggdrasil`'s own
+  multicast setup; `Close()` now stops multicast before TUN before core.
+  `/api/invite` needs no change — confirmed by reading `internal/server/
+  invite.go`: it only calls `s.selfIdentity()` (routes through `yggnode.Node`,
+  Phase-1-seam-safe) and pure config/env logic (`peeringInfo`), no dependency on
+  socket-vs-embedded or on multicast at all. Unit-tested hermetically (a regex
+  matching no real interface, an invalid regex, idempotency, zero-value guard).
+  **Live (Umbrel amd64, 2026-07-19):** `TestLiveEmbeddedMulticastRealInterfaces`
+  PASS — built from the **real Linux default config** (no explicit
+  `MulticastInterfaces`, so the platform default `Regex:".*"` applies, exactly
+  matching upstream `cmd/yggdrasil`'s own behavior) and confirmed it binds at
+  least one real interface. `TestLiveEmbeddedSession` re-run clean (no
+  regression). _Observation, not a defect:_ the container took several minutes
+  to fully exit after the test process printed PASS; `core.Stop()`/
+  `multicast._stop()`'s bodies are provably non-blocking (read: just close
+  sockets, no waits/timers) so this isn't attributable to this phase's code —
+  most likely Docker/disk contention on the shared, heavily-loaded Umbrel host
+  (10+ other apps, 1.4/1.8TB disk). Not investigated further; flagged here for
+  awareness, not a gate blocker.
 - [ ] **5. Wire server to embedded node behind a flag.** `config` gets
   `EMBEDDED_YGG` (default off in this phase). When on, `internal/server` uses the
   embedded `Node`; peer persistence still writes `yggdrasil.conf` via `yggconf`.

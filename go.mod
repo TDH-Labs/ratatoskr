@@ -30,6 +30,7 @@ require (
 	github.com/mdlayher/socket v0.5.0 // indirect
 	github.com/quic-go/quic-go v0.60.0 // indirect
 	github.com/vishvananda/netns v0.0.5 // indirect
+	github.com/wlynxg/anet v0.0.5 // indirect
 	golang.org/x/crypto v0.53.0 // indirect
 	golang.org/x/sync v0.21.0 // indirect
 	golang.org/x/text v0.38.0 // indirect

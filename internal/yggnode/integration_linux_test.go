@@ -8,7 +8,8 @@
 //
 // TestLiveEmbeddedSession needs no privilege or internet (two in-process nodes
 // peer over loopback TLS). TestLiveEmbeddedTUN needs NET_ADMIN (it opens a real
-// kernel interface).
+// kernel interface). TestLiveEmbeddedMulticastRealInterfaces needs no special
+// privilege but wants real interfaces present (any container has at least lo).
 package yggnode
 
 import (
@@ -127,5 +128,39 @@ func TestLiveEmbeddedTUN(t *testing.T) {
 	n.Close()
 	if _, err := net.InterfaceByName(ifname); err == nil {
 		t.Errorf("interface %s should be gone after Close", ifname)
+	}
+}
+
+// TestLiveEmbeddedMulticastRealInterfaces proves multicast LAN discovery wires
+// up against the REAL default config (no explicit MulticastInterfaces — Linux
+// defaults to Regex ".*", matching upstream cmd/yggdrasil exactly) and binds to
+// at least one real interface (every container has "lo" at minimum).
+func TestLiveEmbeddedMulticastRealInterfaces(t *testing.T) {
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(50 + i)
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	// Deliberately omit MulticastInterfaces so the Linux platform default
+	// (".*", Beacon+Listen true) applies, exactly as it would for a real config.
+	conf := `{"PrivateKey":"` + hex.EncodeToString(priv) + `","AdminListen":"none","IfName":"none"}`
+	path := filepath.Join(t.TempDir(), "yggdrasil.conf")
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := NewEmbeddedNode(path, NewLogger(io.Discard))
+	if err != nil {
+		t.Fatalf("NewEmbeddedNode: %v", err)
+	}
+	t.Cleanup(func() { n.Close() })
+
+	if err := n.StartMulticast(); err != nil {
+		t.Fatalf("StartMulticast: %v", err)
+	}
+	if !n.MulticastStarted() {
+		t.Fatal("MulticastStarted() should be true")
+	}
+	if got := len(n.multicast.Interfaces()); got == 0 {
+		t.Error("expected multicast to match at least one real interface (e.g. lo), matched 0")
 	}
 }

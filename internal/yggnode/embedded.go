@@ -8,12 +8,14 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 
 	gologme "github.com/gologme/log"
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"github.com/yggdrasil-network/yggdrasil-go/src/ipv6rwc"
+	"github.com/yggdrasil-network/yggdrasil-go/src/multicast"
 	"github.com/yggdrasil-network/yggdrasil-go/src/tun"
 	"github.com/yggdrasil-network/yggdrasil-go/src/version"
 )
@@ -30,11 +32,13 @@ var errEmbeddedNotWired = errors.New(
 // the in-process kernel TUN (so the host firewall/exit-node/device paths keep
 // working) lands in Phase 3. See EMBED_PROGRESS.md.
 type EmbeddedNode struct {
-	core   *core.Core
-	logger core.Logger
-	ifName string // from config IfName; "none"/"dummy" ⇒ no kernel interface
-	ifMTU  uint64 // from config IfMTU; 0 ⇒ platform default
-	tun    *tun.TunAdapter
+	core      *core.Core
+	logger    core.Logger
+	ifName    string // from config IfName; "none"/"dummy" ⇒ no kernel interface
+	ifMTU     uint64 // from config IfMTU; 0 ⇒ platform default
+	mcastIfs  []config.MulticastInterfaceConfig
+	tun       *tun.TunAdapter
+	multicast *multicast.Multicast
 }
 
 // embeddedBuild* mirror the pinned yggdrasil-go module version and are reported
@@ -78,10 +82,11 @@ func NewEmbeddedNode(configPath string, logger core.Logger) (*EmbeddedNode, erro
 		return nil, err
 	}
 	return &EmbeddedNode{
-		core:   c,
-		logger: logger,
-		ifName: cfg.IfName,
-		ifMTU:  cfg.IfMTU,
+		core:     c,
+		logger:   logger,
+		ifName:   cfg.IfName,
+		ifMTU:    cfg.IfMTU,
+		mcastIfs: cfg.MulticastInterfaces,
 	}, nil
 }
 
@@ -123,6 +128,48 @@ func (n *EmbeddedNode) StartTUN() error {
 // the "none"/"dummy" userspace path even after StartTUN).
 func (n *EmbeddedNode) TUNStarted() bool {
 	return n.tun != nil && n.tun.IsStarted()
+}
+
+// StartMulticast brings up LAN peer auto-discovery, mirroring upstream
+// cmd/yggdrasil's multicast setup: each configured MulticastInterfaceConfig
+// (interface-name regex, beacon/listen, port, priority, password) becomes a
+// multicast.MulticastInterface option. An empty/absent config (or a config with
+// no matching interfaces) is not an error — multicast simply announces on
+// nothing, matching upstream behavior when no interface matches the regex.
+// Calling twice is a no-op.
+func (n *EmbeddedNode) StartMulticast() error {
+	if n.core == nil {
+		return errEmbeddedNotWired
+	}
+	if n.multicast != nil {
+		return nil
+	}
+	options := make([]multicast.SetupOption, 0, len(n.mcastIfs))
+	for _, intf := range n.mcastIfs {
+		re, err := regexp.Compile(intf.Regex)
+		if err != nil {
+			return fmt.Errorf("invalid MulticastInterfaces regex %q: %w", intf.Regex, err)
+		}
+		options = append(options, multicast.MulticastInterface{
+			Regex:    re,
+			Beacon:   intf.Beacon,
+			Listen:   intf.Listen,
+			Port:     intf.Port,
+			Priority: uint8(intf.Priority),
+			Password: intf.Password,
+		})
+	}
+	m, err := multicast.New(n.core, n.logger, options...)
+	if err != nil {
+		return fmt.Errorf("start multicast: %w", err)
+	}
+	n.multicast = m
+	return nil
+}
+
+// MulticastStarted reports whether LAN peer discovery is currently running.
+func (n *EmbeddedNode) MulticastStarted() bool {
+	return n.multicast != nil && n.multicast.IsStarted()
 }
 
 // LoadNodeConfig parses a Yggdrasil JSON/HJSON config (as written on disk by the
@@ -171,9 +218,14 @@ func coreFromConfig(cfg *config.NodeConfig, logger core.Logger) (*core.Core, err
 	return core.New(cfg.Certificate, logger, options...)
 }
 
-// Close stops the TUN (if started) and the embedded core, releasing their
-// goroutines, listeners and — where applicable — the kernel interface.
+// Close stops multicast and the TUN (if started) and the embedded core,
+// releasing their goroutines, listeners and — where applicable — the kernel
+// interface.
 func (n *EmbeddedNode) Close() error {
+	if n.multicast != nil {
+		_ = n.multicast.Stop()
+		n.multicast = nil
+	}
 	var err error
 	if n.tun != nil {
 		err = n.tun.Stop()
