@@ -322,19 +322,48 @@ their live "it actually works on a real kernel/mesh" proof runs on the user's
 Umbrel server (`GOOS=linux GOARCH=amd64`), mirroring how the Python→Go port
 batched its Linux validation. Tracked here until executed:
 
-- [ ] **P2 live:** embedded node forms a real session; `Peers()` shows a peer
-  `up`. _Test ready:_ `go test -tags integration -run TestLiveEmbeddedSession
-  ./internal/yggnode/` (self-contained, no internet/privilege).
-- [ ] **P3 live:** in-process kernel TUN comes up with the derived address and is
-  removed on Close; `internal/firewall` integration test passes against a real
-  `ygg0`. _Test ready:_ `go test -tags integration -run TestLiveEmbeddedTUN
-  ./internal/yggnode/` (needs NET_ADMIN / privileged container).
+- [x] **P2 live:** embedded node forms a real session; `Peers()` shows a peer
+  `up`. **PASS (2026-07-19, Umbrel amd64, `golang:1.26` container, `-mod=vendor`,
+  no host privilege):** `TestLiveEmbeddedSession` — 2.59s, two independently
+  constructed embedded cores completed a real TLS handshake + key exchange and
+  each reported the other as an up peer with a distinct self-certifying address.
+- [x] **P3 live:** in-process kernel TUN comes up with the derived address and is
+  removed on Close. **PASS (2026-07-19, Umbrel amd64, `golang:1.26` container
+  with `--cap-add=NET_ADMIN --device=/dev/net/tun`, isolated to the container's
+  own network namespace — not `--network host`, so the host's real networking
+  was never touched):** `TestLiveEmbeddedTUN` — 0.80s, a real `yggtest0`
+  interface came up carrying the core's derived address and was gone after
+  `Close()`. _(`internal/firewall`'s own integration test against this embedded
+  `ygg0` is Phase 4+'s job, once the server actually wires the embedded node in;
+  tracked there, not re-run here.)_
 - [ ] **P4 live:** inbound Listen + multicast discovery; `/api/invite` peering.
 - [ ] **P6 live:** two-node — embedded node peers with a standalone official
   node; join/approve/roster-sync/firewall across them (interop hard requirement).
 
-_Status:_ awaiting SSH connection details for the Umbrel host (arch amd64
-confirmed; access mechanism = direct SSH).
+_Status:_ Umbrel host reachable and validated (2026-07-19): `umbrel@10.0.0.108`
+(note: `umbrel.local` mDNS resolved to a *stale* IP on the dev-box side, 10.0.0.97
+— a different device — costing one debugging round; the box's real LAN IP was
+confirmed via `hostname -I` on the host itself). `umbrel` user added to the
+`docker` group (was sudo-gated) so containers run without a password prompt per
+command. No Go toolchain on the host — all live runs go through
+`docker run ... golang:1.26`. Home network access to `proxy.golang.org` was
+flaky (TLS handshake timeout) — worked around by running `go mod vendor`
+locally and rsyncing `vendor/ go.mod go.sum` alongside the source, then building
+with `-mod=vendor` (no network needed on the box at all). This also gets a head
+start on Phase 8's §4(b) vendored-source deliverable. Repro recipe for future
+phases:
+```
+# from the dev box, tree already gated green and pushed:
+rsync -az -e "ssh -4 -i ~/.ssh/tdh_harbor" \
+  --exclude node_modules --exclude .git --exclude frontend/node_modules \
+  ./ umbrel@10.0.0.108:~/ratatoskr-embed-validate/
+ssh -4 -i ~/.ssh/tdh_harbor umbrel@10.0.0.108 \
+  'docker run --rm [--cap-add=NET_ADMIN --device=/dev/net/tun as needed] \
+   -v ~/ratatoskr-embed-validate:/src -w /src golang:1.26 \
+   go test -mod=vendor -tags integration -run <Test> -v ./internal/<pkg>/'
+```
+The `~/ratatoskr-embed-validate` checkout is left in place on the Umbrel box for
+reuse by later phases.
 
 ## Blockers
 _Note anything that stops an iteration from reaching green._

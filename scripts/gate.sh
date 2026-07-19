@@ -18,7 +18,10 @@ STATICCHECK="honnef.co/go/tools/cmd/staticcheck@v0.7.0"
 step() { printf '\n== %s ==\n' "$1"; shift; "$@"; }
 
 printf '\n== gofmt ==\n'
-unformatted=$(gofmt -l .)
+# Exclude vendor/ (third-party source, not ours to reformat) and node_modules/
+# (frontend tooling, not Go) — matches how `go build ./...`/`go vet ./...`
+# already treat vendor/ as opaque.
+unformatted=$(gofmt -l $(find . \( -path ./vendor -o -path ./node_modules \) -prune -o -name '*.go' -print))
 if [ -n "$unformatted" ]; then
   echo "needs gofmt:"; echo "$unformatted"; exit 1
 fi
