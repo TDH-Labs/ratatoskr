@@ -18,7 +18,11 @@ func serverWithCORS(t *testing.T, corsOrigins string) *httptest.Server {
 		BackendVersion:   "test",
 		ListenAddr:       ":0",
 	}
-	ts := httptest.NewServer(server.New(cfg))
+	srv, err := server.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	return ts
 }

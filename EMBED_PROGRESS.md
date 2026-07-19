@@ -306,11 +306,52 @@ pattern — never assume TUN/netstack works from a compile alone.
   most likely Docker/disk contention on the shared, heavily-loaded Umbrel host
   (10+ other apps, 1.4/1.8TB disk). Not investigated further; flagged here for
   awareness, not a gate blocker.
-- [ ] **5. Wire server to embedded node behind a flag.** `config` gets
+- [x] **5. Wire server to embedded node behind a flag.** `config` gets
   `EMBEDDED_YGG` (default off in this phase). When on, `internal/server` uses the
   embedded `Node`; peer persistence still writes `yggdrasil.conf` via `yggconf`.
   **GATE:** contract tests green in *both* modes; a mode-equivalence test asserts
   identical `/api/self`, `/api/peers` shapes socket-vs-embedded.
+  _Result (2026-07-19):_ `config.EmbeddedYgg` (env `EMBEDDED_YGG`, default
+  false). `server.New` is now `(cfg) (*Server, error)`: off, builds `SocketNode`
+  exactly as before (zero behavior change, verified — all 6 existing test call
+  sites adapted mechanically); on, builds `EmbeddedNode` from
+  `cfg.YggdrasilConfig`, calls `StartTUN()`+`StartMulticast()`, and fails loudly
+  (tearing down the partial node) if either errors — a half-started embedded
+  node would silently break firewall/exit-node/devices, so surfacing beats
+  continuing degraded. Fixed a real bug found while wiring this: `/api/status`'s
+  `socket_responsive` was gated behind `os.Stat(cfg.YggdrasilSocket)`, never
+  true in embedded mode (no socket file exists) — `socketExists` is now `true`
+  unconditionally when `s.embedded`.
+  **Contract tests green in both modes:** `TestContractParityEmbedded` runs the
+  *same* 32-case route table (`contractCases()`, extracted from
+  `TestContractParity`) against a fresh embedded server per case. One case
+  needed a real fix, not a mock artifact: the stateless socket mock always
+  "succeeds" on `removePeer` regardless of prior state, but a real core
+  correctly errors (`ErrLinkNotConfigured`) removing a peer that was never
+  added — confirmed this matches the *real* admin-socket daemon too (its
+  handler calls the identical `core.RemovePeer`), so it's a pre-existing gap in
+  the mock's fidelity, not something Phase 5 introduced. Fixed by priming
+  `peers-del` with a real add first, not by loosening the expected status.
+  **Mode-equivalence test:** `mode_equivalence_test.go` compares `/api/self` and
+  `/api/peers` (envelope + per-peer object) top-level key sets and JSON types
+  between socket and embedded backends — identical in both. (Its comment now
+  notes precisely what this test can and can't prove, per the review below —
+  real per-field value correctness for the embedded side is covered separately
+  in `embedded_test.go`'s identity cross-check.)
+  **Adversarial review (general-purpose agent, independent):** found and I
+  verified/fixed two real gaps: (a) `Server.Close()` was never called anywhere
+  — fixed by wiring `signal.NotifyContext(SIGINT, SIGTERM)` +
+  `Server.Shutdown(ctx)` (10s bound) into `cmd/ratatoskrd/main.go`, so an
+  embedded node's TUN/multicast are released on a clean stop, not just OS
+  reclaim; (b) a genuine data race in vendored `gologme/log`, predating this
+  diff (confirmed via `git stash`) but newly live-reachable — documented above
+  under **Known issues**, not fixed in this phase (see that entry for why and
+  for the Phase-7 follow-up). Adversarially-tried-and-could-not-break: missing
+  config file, invalid JSON, real `IfName` without privilege, multicast-regex
+  failure after TUN succeeded — every path returns a wrapped error, nil
+  `*Server`, correct teardown, no panic, no leak, no additional race.
+  Gate green (gofmt/build/`GOOS=linux` build/vet/test/govulncheck/staticcheck);
+  govulncheck still 0 called vulns.
 - [ ] **6. Interop + private-mode/enforcement end-to-end.** Prove an **embedded**
   node peers with a **standalone official** node and shares a network (join /
   approve / roster sync / firewall) across the two. Private mode
@@ -340,6 +381,43 @@ _Lowest-risk, parity-preserving choice; record here rather than blocking._
 - **Config authority.** Keep `yggconf` as the on-disk writer (PersistPeer,
   private-mode `AllowedPublicKeys`); feed the same file into `src/config` at
   boot. Avoid two writers racing the file.
+
+## Known issues (tracked, not blocking — accepted like the repo's existing
+## non-blocking govulncheck finding)
+
+- **⚠ Data race in vendored `gologme/log`'s `Logger.Output()` (confirmed,
+  root-caused 2026-07-19, found by an adversarial review agent during Phase 5,
+  independently reproduced).** `go test -race ./internal/yggnode/... -run
+  TestEmbeddedAddPeerValidatesURI -count=5` reliably reports a data race:
+  `Output()` does `if l.calldepth == 0 { l.calldepth = 2 }` **before** taking
+  its own `l.mu` mutex (the lock only guards the later write). Two goroutines
+  logging through the *same* `*gologme.Logger` concurrently race on that field
+  — which happens naturally whenever a `core`-internal background dial
+  goroutine (spawned by `AddPeer`) logs at the same moment `Close()`'s
+  `core.Stop()` also logs (both share the one Logger passed to `core.New`).
+  Confirmed via `git stash` to **predate this diff** — present since Phase 2/3
+  — so Phase 5 does not introduce it, but Phase 5 is what makes `AddPeer`/
+  `Close` reachable from a live, concurrent HTTP server rather than only
+  sequential test code, so the risk becomes real once `EMBEDDED_YGG=true` is
+  ever live. **Not a Ratatoskr code bug** — it's inside the vendored
+  third-party `gologme/log` module (a yggdrasil-go dependency), not
+  `yggdrasil-go`'s own `core` logic and not `internal/yggnode`. Not fixed now:
+  patching vendored source is invasive and would complicate Phase 8's "vendor
+  is a pristine upstream snapshot" LGPL story; a version bump is a deliberate
+  dependency decision, not a reactive mid-phase patch. **Must revisit before
+  Phase 7** (when `EMBEDDED_YGG` becomes the only path): check whether a newer
+  `gologme/log` fixes it, consider reporting upstream, or reroute all
+  core-owned logging through a wrapper that serializes access at our layer.
+  `-race` is deliberately **not** added to the standing gate over this (would
+  fail the gate for a pre-existing, already-tracked third-party issue rather
+  than surface something actionable) — same non-blocking-acceptance precedent
+  as the repo's existing govulncheck GO-2026-5932 finding.
+- **`Server.Close()`/`Shutdown` wiring (Phase 5).** `cmd/ratatoskrd/main.go` now
+  hooks SIGINT/SIGTERM (`signal.NotifyContext`) and calls `Server.Shutdown`
+  (bounded by a 10s timeout) so an embedded node's kernel TUN and multicast
+  listeners are released on a clean stop, not just OS reclaim on SIGKILL. Added
+  in response to the same adversarial review that found the race above (it had
+  flagged `Close()` as unreachable dead code prior to this).
 
 ## Pending live validation (Umbrel, amd64 Linux, via SSH)
 Networking phases are compile-verified + unit-tested on the macOS dev box and

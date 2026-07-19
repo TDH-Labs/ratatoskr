@@ -20,7 +20,7 @@ func adminServer(t *testing.T) *server.Server {
 	sock := mockYggServer(t, map[string]map[string]any{
 		"getSelf": {"address": "200:1111::1", "key": "aabb"},
 	})
-	return server.New(config.Config{
+	srv, err := server.New(config.Config{
 		FrontendBuildDir: dir,
 		YggdrasilSocket:  sock,
 		AdminsStateFile:  filepath.Join(dir, "admins.json"),
@@ -29,6 +29,10 @@ func adminServer(t *testing.T) *server.Server {
 		ListenAddr:       ":8080",
 		BackendVersion:   "test",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
 }
 
 const (

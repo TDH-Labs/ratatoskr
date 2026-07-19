@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 // Config holds all runtime configuration, populated from environment variables
@@ -11,6 +12,7 @@ type Config struct {
 	FrontendBuildDir string
 	YggdrasilSocket  string
 	YggdrasilConfig  string
+	EmbeddedYgg      bool // EMBEDDED_YGG: run the Yggdrasil core in-process instead of over the admin socket
 	PublicPeersURL   string
 	PeerListenPort   string
 	PublicAddress    string
@@ -44,6 +46,7 @@ func Load() Config {
 		FrontendBuildDir: envOr("FRONTEND_BUILD_DIR", frontendDefault),
 		YggdrasilSocket:  envOr("YGGDRASIL_SOCKET", "/var/run/yggdrasil/yggdrasil.sock"),
 		YggdrasilConfig:  envOr("YGGDRASIL_CONFIG", "/etc/yggdrasil/yggdrasil.conf"),
+		EmbeddedYgg:      envBool("EMBEDDED_YGG", false),
 		PublicPeersURL:   envOr("PUBLIC_PEERS_URL", "https://publicpeers.neilalexander.dev/publicnodes.json"),
 		PeerListenPort:   envOr("PEER_LISTEN_PORT", "9001"),
 		PublicAddress:    os.Getenv("PUBLIC_ADDRESS"),
@@ -76,4 +79,18 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// envBool parses a boolean env var (accepting Go's usual true/false/1/0/t/f
+// spellings), falling back to def when unset or unparseable.
+func envBool(key string, def bool) bool {
+	v, ok := os.LookupEnv(key)
+	if !ok {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return def
+	}
+	return b
 }

@@ -46,7 +46,10 @@ func testServer(t *testing.T) (*httptest.Server, string) {
 		BackendVersion:   "test",
 		ListenAddr:       ":0",
 	}
-	srv := server.New(cfg)
+	srv, err := server.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	return ts, root

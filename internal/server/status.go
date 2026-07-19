@@ -7,9 +7,14 @@ import (
 )
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	socketExists := false
-	if _, err := os.Stat(s.cfg.YggdrasilSocket); err == nil {
-		socketExists = true
+	// In embedded mode there is no admin-socket file to stat — the node is
+	// this process — so it's always considered "present"; responsiveness is
+	// still determined by an actual Self() call below either way.
+	socketExists := s.embedded
+	if !socketExists {
+		if _, err := os.Stat(s.cfg.YggdrasilSocket); err == nil {
+			socketExists = true
+		}
 	}
 
 	socketResponsive := false
