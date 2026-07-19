@@ -80,7 +80,7 @@ func TestLiveClientRoute(t *testing.T) {
 	t.Setenv("YGGDRASIL_IFNAME", "ygg0")
 
 	path := filepath.Join(t.TempDir(), "commander-state.json")
-	st, err := UseExitNode(path, "200::9", "300::/64")
+	st, err := UseExitNode(path, "200::9", "300::/64", nil)
 	if err != nil {
 		t.Fatalf("UseExitNode: %v", err)
 	}

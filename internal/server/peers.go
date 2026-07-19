@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/tdhlabs/ratatoskr/internal/ipv4block"
 	"github.com/tdhlabs/ratatoskr/internal/yggconf"
 )
 
@@ -32,6 +33,7 @@ func (s *Server) handleAddPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	persisted := yggconf.PersistPeer(s.cfg.YggdrasilConfig, uri, true)
+	s.refreshIPv4Allowlist()
 	writeJSON(w, http.StatusOK, map[string]any{"status": "peer_added", "uri": uri, "persisted": persisted})
 }
 
@@ -48,6 +50,7 @@ func (s *Server) handleRemovePeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	persisted := yggconf.PersistPeer(s.cfg.YggdrasilConfig, uri, false)
+	s.refreshIPv4Allowlist()
 	writeJSON(w, http.StatusOK, map[string]any{"status": "peer_removed", "uri": uri, "persisted": persisted})
 }
 
@@ -91,4 +94,20 @@ func normalizePeer(p map[string]any) map[string]any {
 		"bytes_recv": pick(p, 0, "bytes_recvd", "bytes_recv", "rx_bytes"),
 		"latency_ms": pick(p, 0, "latency_ms"),
 	}
+}
+
+// refreshIPv4Allowlist re-fetches the current peer list and re-applies the
+// IPv4 kill switch's allow-list to match, so a peer added/removed after the
+// kill switch armed doesn't get left out (or left stale). Best-effort — a
+// failure here doesn't fail the add/remove request itself, matching the
+// existing "persisted" best-effort convention for yggconf.PersistPeer above.
+// ipv4block.RefreshClientAllowlist is itself a no-op if the kill switch isn't
+// currently active, so this is cheap to call unconditionally.
+func (s *Server) refreshIPv4Allowlist() {
+	raw, err := s.ygg.Send("getPeers", nil)
+	if err != nil {
+		return
+	}
+	peers, _ := ipv4block.ExtractPeerIPv4s(raw)
+	ipv4block.RefreshClientAllowlist(s.cfg.StateFile, peers)
 }

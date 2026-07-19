@@ -3,6 +3,8 @@ package exitnode
 import (
 	"path/filepath"
 	"testing"
+
+	"github.com/tdhlabs/ratatoskr/internal/ipv4block"
 )
 
 // --- pure rule model ---
@@ -72,6 +74,11 @@ func installFake(t *testing.T) *fakePlatform {
 		setForwarding, readForwarding, applyExitRules, removeExitRules, exitRulesPresent = o1, o2, o3, o4, o5
 		addClientRoute, delClientRoute, clientRouteActive = o6, o7, o8
 	})
+	// Enable/Disable/UseExitNode/ClearExitNode all now also call into
+	// ipv4block's Ensure*/Teardown* — fake its platform layer too, or these
+	// calls would hit the real (ErrUnsupported-on-non-Linux) implementation.
+	_, restoreIPv4 := ipv4block.InstallFakePlatform()
+	t.Cleanup(restoreIPv4)
 	setForwarding = func(on bool) error { f.forwarding = on; return nil }
 	readForwarding = func() bool { return f.forwarding }
 	applyExitRules = func(rs ExitRuleSet) error { f.applied = rs; f.installed = true; return nil }
@@ -153,11 +160,11 @@ func TestClientUseAndClear(t *testing.T) {
 	installFake(t)
 	path := filepath.Join(t.TempDir(), "commander-state.json")
 
-	if _, err := UseExitNode(path, "", "::/0"); err == nil {
+	if _, err := UseExitNode(path, "", "::/0", nil); err == nil {
 		t.Error("UseExitNode with empty address should error")
 	}
 
-	st, err := UseExitNode(path, "200:9999::9", "")
+	st, err := UseExitNode(path, "200:9999::9", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -65,6 +65,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/exit-node", s.handleExitNodeSet)
 	s.mux.HandleFunc("GET /api/client-exit", s.handleClientExitStatus)
 	s.mux.HandleFunc("POST /api/client-exit", s.handleClientExitSet)
+
+	// IPv4 blocking (gateway defensive block + client kill switch): a
+	// security-posture toggle, so gated requireAdmin — unlike exit-node/
+	// client-exit above, which currently have no gating wrapper at all.
+	s.mux.HandleFunc("GET /api/ipv4-policy", s.requireAdmin(s.handleIPv4PolicyStatus))
+	s.mux.HandleFunc("POST /api/ipv4-policy/gateway", s.requireAdmin(s.handleIPv4GatewayAuthSet))
+	s.mux.HandleFunc("POST /api/ipv4-policy/client", s.requireAdmin(s.handleIPv4ClientAuthSet))
 	s.mux.HandleFunc("GET /api/devices", s.handleDevicesList)
 	s.mux.HandleFunc("POST /api/devices", s.handleDevicesAdd)
 	s.mux.HandleFunc("PUT /api/devices", s.handleDevicesUpdate)

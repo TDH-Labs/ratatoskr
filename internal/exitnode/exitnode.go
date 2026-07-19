@@ -1,6 +1,10 @@
 package exitnode
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/tdhlabs/ratatoskr/internal/ipv4block"
+)
 
 // ErrUnsupported is returned by the platform layer on non-Linux hosts.
 var ErrUnsupported = errors.New("exit-node management requires Linux")
@@ -41,6 +45,11 @@ func Enable(statePath string, sources []string) (map[string]any, error) {
 	if err := applyExitRules(BuildExitRules(IfName(), sources)); err != nil {
 		return nil, err
 	}
+	// Defense-in-depth: while this node acts as an IPv6 gateway, also ensure it
+	// never forwards IPv4 (nothing legitimately does today) unless authorized.
+	if err := ipv4block.EnsureGatewayBlocked(statePath); err != nil {
+		return nil, err
+	}
 	WriteState(statePath, map[string]any{"exit_node": true, "exit_sources": toAnySlice(sources)})
 	return Status(statePath), nil
 }
@@ -52,6 +61,10 @@ func Disable(statePath string) (map[string]any, error) {
 		return nil, err
 	}
 	if err := setForwarding(false); err != nil {
+		return nil, err
+	}
+	// The IPv4 defensive-block guarantee only matters while the gateway is on.
+	if err := ipv4block.TeardownGatewayBlock(statePath); err != nil {
 		return nil, err
 	}
 	WriteState(statePath, map[string]any{"exit_node": false})
@@ -75,8 +88,12 @@ func Status(statePath string) map[string]any {
 // Client side: route this node's traffic through a remote exit node
 // -----------------------------------------------------------------------------
 
-// UseExitNode routes prefix (default all IPv6) through the exit node at address.
-func UseExitNode(statePath, address, prefix string) (map[string]any, error) {
+// UseExitNode routes prefix (default all IPv6) through the exit node at
+// address. peers is the current live peer list (the caller's job to fetch
+// fresh — see internal/server/exit.go): it arms the outbound IPv4 kill switch
+// with an allow-list covering active peer connections, so client-exit's
+// leak-prevention doesn't sever the node's own mesh connectivity.
+func UseExitNode(statePath, address, prefix string, peers []ipv4block.PeerAddr) (map[string]any, error) {
 	if address == "" {
 		return nil, &Error{"Exit node address is required"}
 	}
@@ -84,6 +101,9 @@ func UseExitNode(statePath, address, prefix string) (map[string]any, error) {
 		prefix = "::/0"
 	}
 	if err := addClientRoute(prefix, address, IfName()); err != nil {
+		return nil, err
+	}
+	if err := ipv4block.EnsureClientKillSwitch(statePath, peers); err != nil {
 		return nil, err
 	}
 	WriteState(statePath, map[string]any{"client_exit": map[string]any{"address": address, "prefix": prefix}})
@@ -96,6 +116,10 @@ func ClearExitNode(statePath string) (map[string]any, error) {
 	prefix := strOr(st["prefix"], "::/0")
 	if len(st) > 0 {
 		delClientRoute(prefix) // best-effort
+	}
+	// The kill switch only matters while client-exit is active.
+	if err := ipv4block.TeardownClientKillSwitch(statePath); err != nil {
+		return nil, err
 	}
 	WriteState(statePath, map[string]any{"client_exit": map[string]any{}})
 	return ClientStatus(statePath), nil

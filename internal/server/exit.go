@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/tdhlabs/ratatoskr/internal/exitnode"
+	"github.com/tdhlabs/ratatoskr/internal/ipv4block"
 	"github.com/tdhlabs/ratatoskr/internal/network"
 )
 
@@ -65,7 +66,18 @@ func (s *Server) handleClientExitSet(w http.ResponseWriter, r *http.Request) {
 		if prefix == "" {
 			prefix = "::/0"
 		}
-		state, err = exitnode.UseExitNode(s.cfg.StateFile, body.Address, prefix)
+		// The IPv4 kill switch that arms alongside client-exit must allow-list
+		// live peer connections or it would sever this node's own mesh
+		// connectivity — fail closed (refuse to enable) rather than arm the
+		// switch with an empty allow-list if the current peer list can't be
+		// read at all.
+		peersRaw, peersErr := s.ygg.Send("getPeers", nil)
+		if peersErr != nil {
+			writeYggError(w, peersErr)
+			return
+		}
+		peers, _ := ipv4block.ExtractPeerIPv4s(peersRaw)
+		state, err = exitnode.UseExitNode(s.cfg.StateFile, body.Address, prefix, peers)
 	} else {
 		state, err = exitnode.ClearExitNode(s.cfg.StateFile)
 	}
