@@ -352,11 +352,94 @@ pattern — never assume TUN/netstack works from a compile alone.
   `*Server`, correct teardown, no panic, no leak, no additional race.
   Gate green (gofmt/build/`GOOS=linux` build/vet/test/govulncheck/staticcheck);
   govulncheck still 0 called vulns.
-- [ ] **6. Interop + private-mode/enforcement end-to-end.** Prove an **embedded**
+- [x] **6. Interop + private-mode/enforcement end-to-end.** Prove an **embedded**
   node peers with a **standalone official** node and shares a network (join /
   approve / roster sync / firewall) across the two. Private mode
   (`AllowedPublicKeys`) applied via embedded config. **GATE + Live two-node.**
   This is the hard cross-compatibility requirement.
+  _Result (2026-07-19, live on Umbrel amd64):_ built a real two-node test rig —
+  `yggofficial` (the actual upstream `ghcr.io/yggdrasil-network/yggdrasil-go`
+  binary via this repo's own `yggdrasil/Dockerfile`, real kernel `ygg0`) +
+  `yggofficial-app` (`ratatoskrd` socket-mode, sharing its network namespace,
+  exactly today's production shape) on one side; `yggembedded` (`ratatoskrd`
+  `EMBEDDED_YGG=true`, its own in-process core + real kernel `ygg1`, **no
+  separate daemon at all**) on the other; both on an isolated Docker bridge
+  network, each with only `NET_ADMIN`/`NET_RAW`/`/dev/net/tun` (no host
+  networking, so the Umbrel host's real services were never touched). Every
+  requirement verified with real, inspectable evidence, not just "200 OK":
+  - **Cross-implementation session:** `POST /api/peers` on `yggembedded` →
+    `tls://yggofficial:9001`; both sides report `up:true` with mirrored
+    byte counts and correct inbound/outbound roles — a genuine encrypted
+    Yggdrasil session between a from-scratch embedded core and the unmodified
+    official binary.
+  - **Real mesh IPv6 routing, not just a direct link:** `POST
+    /api/network/join` on `yggembedded` delivers a join-request over
+    `http://[<owner's real overlay address>]:8080/...` — confirmed received by
+    checking the owner's `pending` list, proving packets actually routed
+    through both sides' kernel TUN interfaces via Yggdrasil's own routing, not
+    a docker-network shortcut.
+  - **Full Ratatoskr membership protocol, either direction:** create → invite
+    → join → approve → sync all produced identical, correct JSON on both a
+    socket-backed and an embedded-backed node; `sync` fetches and
+    ed25519-verifies the signed roster over the real mesh link
+    (`roster_version` 1→2, both members present with correct roles/addresses).
+  - **Real kernel enforcement, not just a status flag:** after `POST
+    /api/network/enforcement {"enabled":true}` on the owner,
+    `nft list ruleset` inside that container (installed `apk add nftables` for
+    inspection) shows a genuine `table inet ratatoskr` / `chain YGG-MEMBERS`:
+    `iifname "ygg0" jump …`, established/related + ICMPv6 + management-port
+    accept, then **both members' real addresses** as explicit
+    `@nh,64,128 0x...` matches (the owner's own, self-lockout-safe, and the
+    **embedded member's real address**), then `drop` — the exact design from
+    `ARCHITECTURE.md` §6, working identically for an embedded member.
+  - **Private mode, config-level, embedded:** `POST /api/network/private-mode
+    {"enabled":true}` on `yggembedded` correctly wrote `AllowedPublicKeys`
+    (both members' real node keys) and cleared `Peers` in the live
+    `yggdrasil.conf`; a `docker restart` (SIGTERM → the Phase-5 graceful-
+    shutdown path: "shutting down... / Stopping... / Stopped", TUN closed
+    cleanly, no leak) picked up the new config via a fresh `core.New()`,
+    preserved the same identity, and **re-peering with the trusted official
+    node still succeeded** (`up:true` again) — proving `AllowedPublicKeys`
+    admits the right peer rather than accidentally locking it out.
+  **Two real bugs found and fixed by this live run (not by inspection —
+  actually exercising embedded mode alongside firewall/exit-node for the first
+  time is what surfaced them):**
+  1. `internal/firewall`/`internal/exitnode` learn which interface to operate
+     on from the `YGGDRASIL_IFNAME` **env var**, completely independent of an
+     embedded node's own config `IfName` — so enforcement could silently
+     target a nonexistent `ygg0` while the real embedded interface was named
+     something else (`ygg1` in this test, or "auto"-resolved to who-knows-what
+     in general). Fixed in `internal/server.buildNode`: after a successful
+     `StartTUN()`, `os.Setenv("YGGDRASIL_IFNAME", node.TUNName())` syncs the
+     env var to whatever interface actually got created — added
+     `EmbeddedNode.TUNName()` to expose it (`tun.TunAdapter.Name()`, resolving
+     "auto" correctly). Live-verified: `internal/server`'s new
+     `TestLiveEmbeddedServerIfNameSync` PASS on real Linux (`yggsrvtest0`
+     created, `exitnode.IfName()` correctly reports it), and confirmed again in
+     this very interop run (`firewall.interface` correctly showed `"ygg1"` for
+     the embedded side, `"ygg0"` for the official side).
+  2. Discovered while wiring fix #1: `EmbeddedNode.TUNName()`'s first draft
+     checked only `n.tun == nil`, but `tun.TunAdapter` is **non-nil** even on
+     the privilege-free "none"/"dummy" userspace path (only its internal
+     `iface` is never set up) — calling `tun.Name()` there **panics** (nil
+     dereference inside upstream's `Name()`). Caught by the standing gate
+     (`TestContractParityEmbedded` panicked, since its hermetic config uses
+     `IfName:"none"`) before ever reaching Umbrel. Fixed: guard on
+     `TUNStarted()`, not a nil check on `n.tun`. Regression test added
+     (`TestEmbeddedStartTUNNoneIsUserspace` now also asserts `TUNName()==""`).
+  Also incidentally confirmed live: the Phase-5 adversarial-review fix
+  (`Server.Shutdown` on SIGINT/SIGTERM) performs a real, clean shutdown under
+  `docker restart` — TUN closed without error, process exits promptly, fresh
+  instance comes up with identity intact.
+  _Test-harness note (not a Ratatoskr bug):_ a single-file Docker bind mount
+  for the embedded node's `yggdrasil.conf` caused `yggconf.Write`'s atomic
+  `tmp`+`rename` to fail (renaming onto an active bind-mount point is
+  disallowed) — private-mode's config write 500'd until the mount was switched
+  to a directory volume (matching how the "official" side already correctly
+  mounts a directory, not a single file). Purely a test-rig detail; real
+  deployments already use directory/named-volume mounts.
+  Standing gate green throughout (gofmt/build/`GOOS=linux` build/vet/test/
+  govulncheck/staticcheck); `govulncheck` still 0 called vulns.
 - [ ] **7. ⛔ USER-GATED cutover.** Flip `EMBEDDED_YGG` default on; delete the
   admin-socket client path (`internal/yggadmin`) and the socket plumbing. **STOP
   and ask the user before this box.** **GATE:** standing gate + all live tests.
@@ -440,8 +523,11 @@ batched its Linux validation. Tracked here until executed:
   `ygg0` is Phase 4+'s job, once the server actually wires the embedded node in;
   tracked there, not re-run here.)_
 - [ ] **P4 live:** inbound Listen + multicast discovery; `/api/invite` peering.
-- [ ] **P6 live:** two-node — embedded node peers with a standalone official
+- [x] **P6 live:** two-node — embedded node peers with a standalone official
   node; join/approve/roster-sync/firewall across them (interop hard requirement).
+  **PASS (2026-07-19, Umbrel amd64)** — see Phase 6's own entry above for the
+  full evidence (real nftables ruleset, real cross-mesh join-request delivery,
+  private-mode restart, two bugs found+fixed).
 
 _Status:_ Umbrel host reachable and validated (2026-07-19): `umbrel@10.0.0.108`
 (note: `umbrel.local` mDNS resolved to a *stale* IP on the dev-box side, 10.0.0.97

@@ -130,6 +130,24 @@ func (n *EmbeddedNode) TUNStarted() bool {
 	return n.tun != nil && n.tun.IsStarted()
 }
 
+// TUNName returns the real, OS-assigned name of the kernel TUN interface after
+// a successful StartTUN (resolving "auto" to whatever name the platform
+// actually picked), or "" if StartTUN was never called or used "none"/"dummy".
+// internal/firewall and internal/exitnode learn the interface to operate on
+// from the YGGDRASIL_IFNAME env var, independently of this node's config —
+// callers driving an embedded node must feed this back into that env var (see
+// server.buildNode) so those packages target the interface that actually
+// exists rather than silently defaulting to "ygg0".
+func (n *EmbeddedNode) TUNName() string {
+	// tun.Name() panics on a "none"/"dummy" adapter (n.tun is non-nil but its
+	// underlying iface was never set up) — TUNStarted() is the correct guard,
+	// not a nil check on n.tun itself.
+	if !n.TUNStarted() {
+		return ""
+	}
+	return n.tun.Name()
+}
+
 // StartMulticast brings up LAN peer auto-discovery, mirroring upstream
 // cmd/yggdrasil's multicast setup: each configured MulticastInterfaceConfig
 // (interface-name regex, beacon/listen, port, priority, password) becomes a

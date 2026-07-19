@@ -156,6 +156,12 @@ func TestEmbeddedStartTUNNoneIsUserspace(t *testing.T) {
 	if _, err := node.Self(); err != nil {
 		t.Fatalf("Self after StartTUN: %v", err)
 	}
+	// Regression: TUNName() used to panic here — tun.Name() dereferences an
+	// iface that's never set up on the "none"/"dummy" userspace path, and
+	// n.tun is non-nil even then, so a nil check on n.tun alone wasn't enough.
+	if name := node.TUNName(); name != "" {
+		t.Errorf("TUNName() = %q, want \"\" for the none/userspace path", name)
+	}
 }
 
 // StartTUN on a zero-value node is guarded, not a panic.

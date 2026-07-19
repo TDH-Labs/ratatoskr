@@ -59,6 +59,16 @@ func buildNode(cfg config.Config) (yggnode.Node, bool, error) {
 		node.Close()
 		return nil, false, fmt.Errorf("embedded yggdrasil node: %w", err)
 	}
+	// internal/firewall and internal/exitnode learn which interface to operate
+	// on from YGGDRASIL_IFNAME, independently of this node's own config — keep
+	// them pointed at whatever interface StartTUN actually created (resolving
+	// "auto"/config drift) rather than silently defaulting to "ygg0" when the
+	// real interface has a different name. A "none"/"dummy" config (no kernel
+	// interface at all) leaves the env var untouched — there's nothing real for
+	// those packages to target either way.
+	if realIfName := node.TUNName(); realIfName != "" {
+		os.Setenv("YGGDRASIL_IFNAME", realIfName)
+	}
 	if err := node.StartMulticast(); err != nil {
 		node.Close()
 		return nil, false, fmt.Errorf("embedded yggdrasil node: %w", err)
