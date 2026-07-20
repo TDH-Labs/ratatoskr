@@ -7,14 +7,14 @@
 package ipv4block
 
 import (
+	"bytes"
 	"crypto/rand"
 	"net"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
 )
 
 func tablePresentLive(t *testing.T, name string, family nftables.TableFamily) bool {
@@ -108,18 +108,8 @@ func TestLiveKillSwitchInstallsAndRemoves(t *testing.T) {
 	if !tablePresentLive(t, killSwitchTable, nftables.TableFamilyIPv4) {
 		t.Error("kill switch table absent after EnsureClientKillSwitch")
 	}
-
-	ruleset := dumpRuleset(t)
-	if !strings.Contains(ruleset, peer.IP.String()) {
-		// nft list ruleset renders raw IPs in dotted form only via `nft`
-		// itself; the Go library's own dump may show hex — so also accept the
-		// hex encoding of the 4 octets as a fallback match.
-		hexOctet := func(b byte) string { return string("0123456789abcdef"[b>>4]) + string("0123456789abcdef"[b&0xf]) }
-		ip4 := peer.IP.To4()
-		hex := hexOctet(ip4[0]) + hexOctet(ip4[1]) + hexOctet(ip4[2]) + hexOctet(ip4[3])
-		if !strings.Contains(strings.ToLower(ruleset), hex) {
-			t.Errorf("installed ruleset does not appear to reference peer %s:\n%s", peer.IP, ruleset)
-		}
+	if !installedRulesReferencePeer(t, peer) {
+		t.Errorf("installed kill-switch rules do not reference peer %s", peer.IP)
 	}
 
 	if err := TeardownClientKillSwitch(path); err != nil {
@@ -145,15 +135,31 @@ func TestLiveKillSwitchAuthorizedSkipsInstall(t *testing.T) {
 	}
 }
 
-// dumpRuleset shells out to `nft list ruleset` for a human-diffable dump used
-// only as a debugging/assertion aid — the nftables Go library itself doesn't
-// expose a formatted-rule dump, only structured Rule objects.
-func dumpRuleset(t *testing.T) string {
+// installedRulesReferencePeer reads back the real installed rules via the
+// nftables Go library itself (not the `nft` CLI, which isn't guaranteed to be
+// installed in every test environment) and checks whether any rule's raw
+// expressions contain the peer's 4 IPv4 address bytes as a Cmp comparand —
+// the exact shape platformApplyKillSwitch installs for KillSwitchAllowPeer.
+func installedRulesReferencePeer(t *testing.T, peer PeerAddr) bool {
 	t.Helper()
-	out, err := exec.Command("nft", "list", "ruleset").Output()
+	c, err := nftables.New()
 	if err != nil {
-		t.Logf("nft list ruleset unavailable (%v) — skipping ruleset content check", err)
-		return ""
+		t.Fatalf("nftables.New: %v", err)
 	}
-	return string(out)
+	table := &nftables.Table{Family: nftables.TableFamilyIPv4, Name: killSwitchTable}
+	chain := &nftables.Chain{Name: "output", Table: table}
+	rules, err := c.GetRules(table, chain)
+	if err != nil {
+		t.Fatalf("GetRules: %v", err)
+	}
+	ip4 := peer.IP.To4()
+	for _, r := range rules {
+		for _, e := range r.Exprs {
+			cmp, ok := e.(*expr.Cmp)
+			if ok && bytes.Equal(cmp.Data, []byte(ip4)) {
+				return true
+			}
+		}
+	}
+	return false
 }
