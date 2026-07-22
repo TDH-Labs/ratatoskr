@@ -95,14 +95,36 @@ func (s *Server) handleNetworkJoin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, withStatus("requested", network.PublicStatus(network.LoadState(s.cfg.NetworkStateFile))))
 }
 
-// handleNetworkRoster serves the signed roster for members to sync. Open.
+// handleNetworkRoster serves the signed roster for members to sync. Gated on
+// membership rather than a bearer token: a fresh member has no side channel
+// to receive a token before its first sync, but Yggdrasil addresses are
+// self-certifying (unspoofable over an established connection — the same
+// assumption requireAdmin's mesh check relies on), so "the caller's mesh
+// source address is already a member" is a sound, bootstrap-free gate. A
+// revoked member's address drops out of the roster the instant Revoke
+// re-signs it, so this is self-invalidating too.
 func (s *Server) handleNetworkRoster(w http.ResponseWriter, r *http.Request) {
-	roster, _ := network.LoadState(s.cfg.NetworkStateFile)["roster"].(map[string]any)
+	state := network.LoadState(s.cfg.NetworkStateFile)
+	if !isLoopback(remoteIP(r)) && !isMemberAddress(state, remoteIP(r)) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "This action requires network membership"})
+		return
+	}
+	roster, _ := state["roster"].(map[string]any)
 	if roster == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "No roster available"})
 		return
 	}
 	writeJSON(w, http.StatusOK, roster)
+}
+
+// isMemberAddress reports whether addr is a current roster member's ygg_address.
+func isMemberAddress(state map[string]any, addr string) bool {
+	for _, a := range network.MemberAddresses(state) {
+		if a == addr {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleNetworkApprove(w http.ResponseWriter, r *http.Request) {
