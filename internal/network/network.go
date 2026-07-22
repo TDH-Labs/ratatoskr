@@ -376,6 +376,14 @@ func ImportKey(path, networkPrivkey, selfName, yggAddr, nodeKey string, roster m
 		"pending":         []any{},
 		"enforcement":     false,
 	}
+	// Seed the imported roster (once verified against the key we just derived)
+	// so buildAndSign continues its version chain instead of restarting at 1 —
+	// without this, a co-owner re-signing after import silently rewinds the
+	// version number, which every existing member's ApplySyncedRoster would
+	// then reject as older than what they've already cached.
+	if roster != nil && VerifyRoster(roster, networkID) {
+		state["roster"] = roster
+	}
 	if err := buildAndSign(state); err != nil {
 		return nil, err
 	}
@@ -395,15 +403,15 @@ func Join(path, networkID, ownerAddr, selfName, yggAddr, nodeKey string) (map[st
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
-	state := LoadState(path)
-	if role(state) != RoleNone {
+	old := LoadState(path)
+	if role(old) != RoleNone {
 		return nil, &NetworkError{"This node already belongs to a network"}
 	}
 	pub, err := hex.DecodeString(networkID)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		return nil, &NetworkError{"Invalid network id"}
 	}
-	state = map[string]any{
+	state := map[string]any{
 		"role":           RoleMember,
 		"network_id":     networkID,
 		"owner_address":  ownerAddr,
@@ -411,6 +419,12 @@ func Join(path, networkID, ownerAddr, selfName, yggAddr, nodeKey string) (map[st
 		"roster":         nil,
 		"enforcement":    false,
 		"joined_pending": true,
+	}
+	// Carry a version floor forward only when rejoining the *same* network
+	// this node previously Left — a different network's roster legitimately
+	// starts at version 1 and must not be blocked by an unrelated floor.
+	if floor := toInt(old["min_roster_version"]); floor > 0 && mstr(old, "min_roster_network_id") == networkID {
+		state["min_roster_version"] = floor
 	}
 	if err := SaveState(path, state); err != nil {
 		return nil, err
@@ -430,10 +444,23 @@ func ApplySyncedRoster(path string, roster map[string]any) (map[string]any, erro
 	if !VerifyRoster(roster, mstr(state, "network_id")) {
 		return nil, &NetworkError{"Roster signature verification failed"}
 	}
+	// A same-version, different-content roster from a legitimate co-owner is
+	// accepted (strict <, not <=): a co-owner already holds the network
+	// private key and can rewrite the roster at version+1 anyway, so
+	// rejecting an exact-version replacement wouldn't meaningfully raise the
+	// bar, and would also break benign re-sync (re-fetching an unchanged
+	// roster at the same version must still succeed).
 	if cached := asMap(state["roster"]); cached != nil {
 		if toInt(roster["version"]) < toInt(cached["version"]) {
 			return nil, &NetworkError{"Refusing to apply an older roster version"}
 		}
+	} else if floor := toInt(state["min_roster_version"]); floor > 0 && toInt(roster["version"]) < floor {
+		// No cached roster (fresh join, or right after Leave) used to skip
+		// the rollback check entirely, letting a stale-but-validly-signed
+		// roster back in — e.g. after Leave-and-rejoin, silently re-admitting
+		// a member the owner had revoked. min_roster_version survives Leave
+		// (see below) specifically to close that gap.
+		return nil, &NetworkError{"Refusing to apply a roster older than this node's last known version"}
 	}
 	state["roster"] = roster
 	selfKey := mstr(asMap(state["self"]), "node_key")
@@ -451,12 +478,33 @@ func ApplySyncedRoster(path string, roster map[string]any) (map[string]any, erro
 	return state, nil
 }
 
-// Leave resets this node to belonging to no network.
+// Leave resets this node to belonging to no network. The last-known roster
+// version is preserved as min_roster_version so a subsequent re-join can't be
+// tricked by a stale-but-validly-signed roster (see ApplySyncedRoster) — a
+// version floor a fresh Join (no cached roster yet) would otherwise have no
+// way to enforce.
 func Leave(path string) (map[string]any, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
+	old := LoadState(path)
+	floor := 0
+	if cached := asMap(old["roster"]); cached != nil {
+		floor = toInt(cached["version"])
+	}
+	if oldFloor := toInt(old["min_roster_version"]); oldFloor > floor {
+		floor = oldFloor
+	}
 	state := map[string]any{"role": RoleNone}
+	if floor > 0 {
+		// network_id is kept alongside the floor (not just the floor alone) so
+		// a later Join can tell whether it's rejoining *this* network (honor
+		// the floor) or a different one (a fresh network legitimately starts
+		// its roster at version 1 and must not be blocked by an unrelated
+		// floor).
+		state["min_roster_version"] = floor
+		state["min_roster_network_id"] = old["network_id"]
+	}
 	if err := SaveState(path, state); err != nil {
 		return nil, err
 	}

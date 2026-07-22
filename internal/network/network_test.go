@@ -216,6 +216,117 @@ func TestMemberJoinAndSync(t *testing.T) {
 	}
 }
 
+// TestLeaveThenRejoinBelowFloorRejected is a regression test for a pen-test
+// finding: ApplySyncedRoster's rollback check was skipped entirely whenever
+// there was no cached roster (a fresh Join, or right after Leave) — so a
+// stale-but-validly-signed roster could be replayed straight after a
+// Leave+rejoin, silently re-admitting a member the owner had since revoked.
+func TestLeaveThenRejoinBelowFloorRejected(t *testing.T) {
+	ownerPath := tmpState(t)
+	initialOwner, err := CreateNetwork(ownerPath, "Owner", "200:aaaa::1", "ownerkey") // v1, no member yet
+	if err != nil {
+		t.Fatal(err)
+	}
+	nid := mstr(initialOwner, "network_id")
+	veryStaleRoster := asMap(initialOwner["roster"])
+
+	if _, err := AddJoinRequest(ownerPath, "Phone", "201:bbbb::2", "phonekey"); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := Approve(ownerPath, "phonekey") // v2, member included
+	if err != nil {
+		t.Fatal(err)
+	}
+	rosterV2 := asMap(owner["roster"])
+
+	memPath := tmpState(t)
+	if _, err := Join(memPath, nid, "200:aaaa::1", "Phone", "201:bbbb::2", "phonekey"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySyncedRoster(memPath, rosterV2); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Leave(memPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Join(memPath, nid, "200:aaaa::1", "Phone", "201:bbbb::2", "phonekey"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A replay of the pre-approval roster (v1, doesn't even list this member)
+	// must be rejected on this fresh Join — even though there's no cached
+	// roster yet to compare against directly; the preserved floor catches it.
+	if _, err := ApplySyncedRoster(memPath, veryStaleRoster); err == nil {
+		t.Error("stale roster below the preserved floor should be rejected after Leave+rejoin")
+	}
+	// The legitimate current roster still applies fine.
+	if _, err := ApplySyncedRoster(memPath, rosterV2); err != nil {
+		t.Errorf("current roster should still apply: %v", err)
+	}
+}
+
+// TestSameVersionRosterStillApplies is a regression guard: keeping strict <
+// (not <=) means re-syncing an unchanged roster at the same version — the
+// normal "nothing changed" poll outcome — must still succeed.
+func TestSameVersionRosterStillApplies(t *testing.T) {
+	ownerPath := tmpState(t)
+	if _, err := CreateNetwork(ownerPath, "Owner", "200:aaaa::1", "ownerkey"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddJoinRequest(ownerPath, "Phone", "201:bbbb::2", "phonekey"); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := Approve(ownerPath, "phonekey")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nid := mstr(owner, "network_id")
+	roster := asMap(owner["roster"])
+
+	memPath := tmpState(t)
+	if _, err := Join(memPath, nid, "200:aaaa::1", "Phone", "201:bbbb::2", "phonekey"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySyncedRoster(memPath, roster); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySyncedRoster(memPath, roster); err != nil {
+		t.Errorf("re-applying the same roster/version should succeed, got: %v", err)
+	}
+}
+
+// TestImportKeyContinuesVersionChain is a regression test for a pen-test
+// finding: ImportKey never seeded state["roster"] before re-signing, so a
+// co-owner's re-signed roster always restarted at version 1 regardless of the
+// imported roster's real version — which every existing member would then
+// reject as older than what they'd already cached.
+func TestImportKeyContinuesVersionChain(t *testing.T) {
+	ownerPath := tmpState(t)
+	if _, err := CreateNetwork(ownerPath, "Owner", "200:aaaa::1", "ownerkey"); err != nil { // v1
+		t.Fatal(err)
+	}
+	if _, err := AddJoinRequest(ownerPath, "Phone", "201:bbbb::2", "phonekey"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Approve(ownerPath, "phonekey"); err != nil { // v2
+		t.Fatal(err)
+	}
+	exp, err := ExportKey(ownerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	coPath := tmpState(t)
+	co, err := ImportKey(coPath, mstr(exp, "network_privkey"), "Co", "202:cccc::3", "cokey", asMap(exp["roster"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := toInt(asMap(co["roster"])["version"]); v != 3 {
+		t.Errorf("imported+re-signed version = %d, want 3 (continuing from imported v2, not resetting to 1)", v)
+	}
+}
+
 func TestFingerprint(t *testing.T) {
 	if got := Fingerprint("ABCDEF0123456789AA"); got != "abcd:ef01:2345:6789" {
 		t.Errorf("Fingerprint = %q", got)
