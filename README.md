@@ -6,34 +6,43 @@ Ratatoskr is designed to compete with Tailscale on ease of use while maintaining
 
 > **Unofficial & independent.** Ratatoskr is a third-party project. It is **not affiliated with, endorsed by, or part of** the Yggdrasil Network project. It builds *on top of* Yggdrasil using its public admin API. "Yggdrasil" is used here only to describe the network it manages.
 
-## Not "just a VPN"
+## Yes, it's a VPN — an unusually server-less one
 
-Yggdrasil gets shorthanded as "a VPN," which undersells what's actually
-different about it:
+By function, Ratatoskr manages a VPN: an encrypted overlay that makes your
+devices reachable as if on one private network, regardless of where they
+physically are. It belongs in the same category as Tailscale, ZeroTier, and
+Nebula — all correctly called "mesh VPNs" despite not looking like classic
+OpenVPN. What's genuinely different isn't *whether* it's a VPN, it's *how
+little infrastructure it needs to be one*:
 
-- **No server to run or trust.** A conventional VPN — even a mesh one — has a
-  hub: a box you rent, or a coordination server an operator runs and could be
-  compelled to hand logs over. Yggdrasil has neither. It's a fully
-  decentralized, self-organizing mesh: peer with *any one* existing node (a
-  friend, or a volunteer public peer) and get transitive reachability to
-  everyone else through routing decisions made by nodes nobody centrally
-  controls.
+- **No coordination server — not even the reduced kind other mesh VPNs still
+  need.** Tailscale and ZeroTier route data peer-to-peer, but both still
+  depend on a control-plane server for peer discovery and key distribution —
+  a company's infrastructure you trust and that could be compelled to hand
+  over logs. Yggdrasil has no control plane at all, run by anyone. Peer with
+  *any one* existing node (a friend, or a volunteer public peer) and get
+  transitive reachability to everyone else through routing decisions made by
+  nodes nobody centrally controls.
 - **The address *is* the identity.** A regular IP is just a routing label
-  anyone can claim — VPNs bolt on a separate certificate system to
-  authenticate who's who. Yggdrasil addresses are cryptographically derived
-  from a node's own public key, so they're self-certifying: you can't spoof
+  anyone can claim — most VPNs bolt on a separate certificate system, or a
+  coordination server assigning addresses to registered keys, to authenticate
+  who's who. Yggdrasil addresses are cryptographically derived directly from
+  a node's own public key, so they're self-certifying: you can't spoof
   someone else's address without their private key. Routing and identity are
   the same mechanism, not two systems stapled together.
 - **No NAT-traversal tax.** No port forwarding, no dynamic DNS, no "which
   cloud region is my VPN server in" — the mesh routes around whatever
   topology your devices happen to be behind.
+- **IPv6-only.** No IPv4 fallback exists (no NAT64/CLAT) — this is a design
+  boundary, not a gap: it's part of what lets addresses be self-certifying and
+  routing be coordinator-free in the first place.
 
 What Ratatoskr adds on top — the owner-approved signed roster, the membership
 firewall, remote-admin pairing — is an access-control layer for *your*
-private group within that larger mesh, not VPN plumbing. The one piece that
-*is* straightforwardly VPN functionality is the opt-in **exit node** feature
-(routing traffic through another node to exit with its IP): that's genuinely
-a VPN gateway, no asterisk needed, layered on top of everything else.
+private group within that larger mesh. The **exit node** feature (routing
+traffic through another node to exit with its IP) is the most VPN-shaped
+piece of that, but every device on the mesh already has private, encrypted
+reachability to every other device without it.
 
 ## Features
 
