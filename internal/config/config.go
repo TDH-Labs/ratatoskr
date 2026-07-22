@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 // Config holds all runtime configuration, populated from environment variables
@@ -17,6 +18,9 @@ type Config struct {
 	ListenAddr       string
 	BackendVersion   string
 	CORSOrigins      string // "*" or a comma-separated allowlist
+	MaxBodyBytes     int64  // inbound request body cap
+	RateLimitRPS     float64
+	RateLimitBurst   int
 
 	// State files (credentials/membership/devices), mirroring the Python
 	// COMMANDER_* env vars.
@@ -50,6 +54,9 @@ func Load() Config {
 		ListenAddr:       listenAddr(),
 		BackendVersion:   "0.5.0",
 		CORSOrigins:      envOr("RATATOSKR_CORS_ORIGINS", "*"),
+		MaxBodyBytes:     envOrInt64("RATATOSKR_MAX_BODY_BYTES", 1<<20), // 1 MiB
+		RateLimitRPS:     envOrFloat("RATATOSKR_RATE_LIMIT_RPS", 20),
+		RateLimitBurst:   int(envOrInt64("RATATOSKR_RATE_LIMIT_BURST", 40)),
 
 		NetworkStateFile: envOr("COMMANDER_NETWORK", "/etc/yggdrasil/commander-network.json"),
 		AdminsStateFile:  envOr("COMMANDER_ADMINS", "/etc/yggdrasil/commander-admins.json"),
@@ -74,6 +81,24 @@ func listenAddr() string {
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return def
+}
+
+func envOrInt64(key string, def int64) int64 {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func envOrFloat(key string, def float64) float64 {
+	if v := os.Getenv(key); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
+		}
 	}
 	return def
 }

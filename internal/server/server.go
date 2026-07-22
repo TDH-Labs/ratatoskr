@@ -3,9 +3,23 @@ package server
 import (
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/tdhlabs/ratatoskr/internal/config"
 	"github.com/tdhlabs/ratatoskr/internal/yggadmin"
+)
+
+// HTTP server timeouts. Bare http.ListenAndServe has none of these, which
+// leaves a slow-headers/slow-body connection (slowloris) able to tie up a
+// handler goroutine indefinitely. ReadHeaderTimeout bounds how long a client
+// gets to finish sending headers; ReadTimeout/WriteTimeout bound the whole
+// request/response; IdleTimeout bounds how long a keep-alive connection may
+// sit idle between requests.
+const (
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 30 * time.Second
+	writeTimeout      = 30 * time.Second
+	idleTimeout       = 120 * time.Second
 )
 
 // Server wires together all HTTP handlers and holds shared dependencies.
@@ -23,7 +37,14 @@ func New(cfg config.Config) *Server {
 		mux: http.NewServeMux(),
 	}
 	s.routes()
-	s.handler = corsMiddleware(cfg.CORSOrigins, s.mux)
+
+	var rl *rateLimiter
+	if cfg.RateLimitRPS > 0 {
+		rl = newRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
+	}
+	s.handler = corsMiddleware(cfg.CORSOrigins,
+		rateLimitMiddleware(rl,
+			bodyLimitMiddleware(cfg.MaxBodyBytes, s.mux)))
 	return s
 }
 
@@ -81,5 +102,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) ListenAndServe() error {
 	log.Printf("ratatoskrd listening on %s", s.cfg.ListenAddr)
-	return http.ListenAndServe(s.cfg.ListenAddr, s)
+	srv := &http.Server{
+		Addr:              s.cfg.ListenAddr,
+		Handler:           s,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+	}
+	return srv.ListenAndServe()
 }

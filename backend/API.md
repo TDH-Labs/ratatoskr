@@ -355,6 +355,13 @@ durability — there is no SIGHUP reload.
 - `PEER_LISTEN_PORT` — inbound port advertised in invites (default `9001`)
 - `PUBLIC_ADDRESS` — public IP/hostname for invites (optional; auto-detected if unset)
 - `PUBLIC_PEERS_URL` — public peer list source
+- `RATATOSKR_CORS_ORIGINS` — `*` (default) or a comma-separated allowlist of
+  origins permitted to call `/api/*` from a browser
+- `RATATOSKR_MAX_BODY_BYTES` — inbound request body cap in bytes (default
+  `1048576`, 1 MiB)
+- `RATATOSKR_RATE_LIMIT_RPS` — per-source-address sustained requests/second
+  allowed on `/api/*` (default `20`; set to `0` to disable)
+- `RATATOSKR_RATE_LIMIT_BURST` — per-source-address burst size (default `40`)
 
 ---
 
@@ -384,6 +391,16 @@ go test ./...
 3. Running an exit node routes other nodes' traffic through your connection;
    understand the ISP/legal implications first.
 4. Public peers added by bootstrap are operated by third parties.
+5. `/api/peers` (add/remove) and `/api/bootstrap` are intentionally
+   unauthenticated — peering is reversible and doesn't grant control-plane
+   access — but every peer URI is still validated (scheme, length, no
+   control characters) before it reaches the admin socket or gets persisted
+   to `yggdrasil.conf`, and the API is body-size-capped and rate-limited by
+   source address to bound abuse of an open endpoint.
+6. When membership enforcement is on, the default-deny firewall still lets
+   any mesh source reach the admin/Commander port (so a paired remote-admin
+   device can always find the node) — access to it is gated entirely by the
+   `requireAdmin` bearer-token check, not by roster membership.
 
 ---
 

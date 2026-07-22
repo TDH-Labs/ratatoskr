@@ -23,8 +23,8 @@ func peerURIFromBody(r *http.Request) string {
 // authoritative; persistence is best-effort and reported in "persisted".
 func (s *Server) handleAddPeer(w http.ResponseWriter, r *http.Request) {
 	uri := peerURIFromBody(r)
-	if uri == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": `Missing "uri"`})
+	if err := validatePeerURI(uri); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	if _, err := s.ygg.Send("addPeer", map[string]any{"uri": uri}); err != nil {
@@ -39,8 +39,8 @@ func (s *Server) handleAddPeer(w http.ResponseWriter, r *http.Request) {
 // runtime over the admin socket, then drop it from config.
 func (s *Server) handleRemovePeer(w http.ResponseWriter, r *http.Request) {
 	uri := peerURIFromBody(r)
-	if uri == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": `Missing "uri"`})
+	if err := validatePeerURI(uri); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	if _, err := s.ygg.Send("removePeer", map[string]any{"uri": uri}); err != nil {
