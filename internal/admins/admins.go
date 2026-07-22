@@ -16,8 +16,16 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
+
+// stateMu serializes read-modify-write access to the admin state file across
+// AddDevice, RevokeDevice, and Verify. Without it, concurrent requests can
+// each read the same pre-claim state and independently "win" claim-on-first-use
+// binding from different source addresses before either write lands — see
+// TestClaimOnFirstUseRace.
+var stateMu sync.Mutex
 
 const (
 	TokenPrefix    = "rk_" // aids secret-scanning / gitignore
@@ -136,6 +144,9 @@ func PublicRecord(rec map[string]any) map[string]any {
 // plaintext token (returned exactly once, never stored in the clear). An empty
 // boundAddress means claim-on-first-use within the claim window.
 func AddDevice(path, name, boundAddress string, ttlDays int) (map[string]any, string, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	var bound any = nil
 	if boundAddress != "" {
 		n := normAddr(boundAddress)
@@ -200,6 +211,9 @@ func ListDevices(path string) []any {
 
 // RevokeDevice removes an admin device by id. Immediate and local.
 func RevokeDevice(path, deviceID string) (bool, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := LoadState(path)
 	admins := adminList(state)
 	remaining := make([]any, 0, len(admins))
@@ -234,6 +248,9 @@ func Verify(path, token, sourceAddress string) map[string]any {
 	if source == "" {
 		return nil
 	}
+
+	stateMu.Lock()
+	defer stateMu.Unlock()
 
 	state := LoadState(path)
 	now := nowUTC()
