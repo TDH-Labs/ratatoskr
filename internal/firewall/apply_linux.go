@@ -5,6 +5,7 @@ package firewall
 import (
 	"encoding/binary"
 	"fmt"
+	"log"
 	"net"
 
 	"github.com/google/nftables"
@@ -45,10 +46,17 @@ func platformApply(rs RuleSet) error {
 			&expr.Verdict{Kind: expr.VerdictJump, Chain: ChainName}),
 	})
 
+	// A rule that fails to translate (e.g. one malformed member address) is
+	// skipped rather than aborting the whole apply: previously a single bad
+	// entry made platformApply return before Flush, leaving the *previous*
+	// nftables state in place uncommitted — including a fresh Revoke's drop
+	// rules. Skipping-and-logging means the rest of the roster (and the
+	// terminal drop) still lands.
 	for _, r := range rs.Rules {
 		ex, err := exprsFor(r)
 		if err != nil {
-			return err
+			log.Printf("firewall: skipping rule %+v: %v", r, err)
+			continue
 		}
 		c.AddRule(&nftables.Rule{Table: table, Chain: memChain, Exprs: ex})
 	}

@@ -87,3 +87,23 @@ func TestLiveApplyInstallsAndClears(t *testing.T) {
 		t.Errorf("second Clear should be a no-op, got %v", err)
 	}
 }
+
+// TestLiveApplySkipsInvalidAddressInstallsRest is a regression test for a
+// pen-test finding: one malformed member address used to make platformApply
+// return before Flush, silently leaving the *previous* nftables state in
+// place (e.g. a fresh Revoke's drop rules never landing). The fix skips the
+// bad entry and still applies/flushes the rest.
+func TestLiveApplySkipsInvalidAddressInstallsRest(t *testing.T) {
+	t.Cleanup(func() { _ = Clear() })
+
+	if err := Apply([]string{"200::1", "not-an-ip", "201::2"}, 8080); err != nil {
+		t.Fatalf("Apply with one bad address should not error, got: %v", err)
+	}
+	if !tablePresent(t) {
+		t.Fatal("membership table absent — the bad address silently blocked the whole apply")
+	}
+	// established, icmpv6, commander-port, 2 valid members (bad one skipped), drop = 6
+	if n := memberRuleCount(t); n != 6 {
+		t.Errorf("membership rule count = %d, want 6 (bad address skipped, not blocking)", n)
+	}
+}
