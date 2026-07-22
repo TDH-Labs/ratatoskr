@@ -4,7 +4,19 @@ services:
       context: ./yggdrasil
     container_name: yggdrasil-node
     network_mode: host
-    privileged: true
+    # Scoped capabilities instead of privileged: true — Yggdrasil needs to
+    # create/configure the ygg0 TUN interface (NET_ADMIN + /dev/net/tun) and
+    # send/receive raw packets for its own protocol framing (NET_RAW).
+    # privileged also grants full /dev access and disables seccomp/AppArmor,
+    # so any RCE in this container previously meant a near-trivial host
+    # escape; this is the actual minimal set, not everything.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun
     restart: unless-stopped
     volumes:
       - yggdrasil-config:/etc/yggdrasil
@@ -22,7 +34,25 @@ services:
     container_name: yggdrasil-commander
     # Host networking + NET_ADMIN are required so the exit-node feature can
     # manage IPv6 forwarding/NAT on the host and see the Yggdrasil interface.
+    # yggdrasil must stay on host networking too (it needs to create ygg0 and
+    # peer on host-routable addresses), so this container sharing its
+    # namespace instead of network_mode: host would be no real isolation
+    # improvement — accepted as a structural limitation of this pairing, not
+    # fixable without moving yggdrasil off host networking (a bigger change).
+    #
+    # cap_drop: ALL + the two adds below is the minimal set for the admin
+    # socket + firewall/exit-node nftables/netlink calls this container makes
+    # (live-verified: socket connect and a real nftables apply both worked
+    # under this exact set). The one thing NOT independently confirmed here:
+    # writing /proc/sys/net/ipv6/conf/<ifname>/forwarding for exit-node mode
+    # failed in the local sandbox used to test this compose file, but with
+    # the *unchanged*, pre-existing capability set too (not something this
+    # pass's cap_drop introduced) — a Docker/proc-mount quirk of that sandbox,
+    # not evidence of a real regression. Re-verify exit-node enable/disable
+    # on the actual deployment host before considering this phase done.
     network_mode: host
+    cap_drop:
+      - ALL
     cap_add:
       - NET_ADMIN
       - NET_RAW
