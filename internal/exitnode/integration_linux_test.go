@@ -28,8 +28,34 @@ func exitTablePresent(t *testing.T) bool {
 	return false
 }
 
+// setupDummyYgg0 creates a dummy interface standing in for ygg0, with an
+// IPv6 address so the kernel actually creates its per-interface
+// conf/<ifname>/forwarding proc entry (Enable/Disable now target that path,
+// not the always-present conf/all/forwarding — in production the entry
+// exists because the real Yggdrasil daemon creates ygg0 before this code
+// ever runs, so tests need to recreate that precondition explicitly).
+func setupDummyYgg0(t *testing.T) {
+	t.Helper()
+	la := netlink.NewLinkAttrs()
+	la.Name = "ygg0"
+	dummy := &netlink.Dummy{LinkAttrs: la}
+	if err := netlink.LinkAdd(dummy); err != nil {
+		t.Fatalf("create dummy ygg0: %v", err)
+	}
+	t.Cleanup(func() { _ = netlink.LinkDel(dummy) })
+	if err := netlink.LinkSetUp(dummy); err != nil {
+		t.Fatalf("link up: %v", err)
+	}
+	addr, _ := netlink.ParseAddr("200::1/64")
+	if err := netlink.AddrAdd(dummy, addr); err != nil {
+		t.Fatalf("addr add: %v", err)
+	}
+	t.Setenv("YGGDRASIL_IFNAME", "ygg0")
+}
+
 // TestLiveEnableDisable exercises the real sysctl write + nftables NAT install.
 func TestLiveEnableDisable(t *testing.T) {
+	setupDummyYgg0(t)
 	path := filepath.Join(t.TempDir(), "commander-state.json")
 	t.Cleanup(func() { _, _ = Disable(path) })
 
@@ -62,23 +88,7 @@ func TestLiveEnableDisable(t *testing.T) {
 // TestLiveClientRoute exercises real netlink route install/remove over a dummy
 // interface standing in for ygg0.
 func TestLiveClientRoute(t *testing.T) {
-	la := netlink.NewLinkAttrs()
-	la.Name = "ygg0"
-	dummy := &netlink.Dummy{LinkAttrs: la}
-	if err := netlink.LinkAdd(dummy); err != nil {
-		t.Fatalf("create dummy ygg0: %v", err)
-	}
-	t.Cleanup(func() { _ = netlink.LinkDel(dummy) })
-	if err := netlink.LinkSetUp(dummy); err != nil {
-		t.Fatalf("link up: %v", err)
-	}
-	// Give it an on-link prefix so the gateway is reachable.
-	addr, _ := netlink.ParseAddr("200::1/64")
-	if err := netlink.AddrAdd(dummy, addr); err != nil {
-		t.Fatalf("addr add: %v", err)
-	}
-	t.Setenv("YGGDRASIL_IFNAME", "ygg0")
-
+	setupDummyYgg0(t)
 	path := filepath.Join(t.TempDir(), "commander-state.json")
 	st, err := UseExitNode(path, "200::9", "300::/64")
 	if err != nil {
