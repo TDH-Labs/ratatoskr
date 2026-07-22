@@ -147,16 +147,47 @@ func TestContractBootstrap(t *testing.T) {
 // route are wired for every requireAdmin endpoint (spot-checked here).
 func TestContractGuards(t *testing.T) {
 	srv := contractServer(t, "")
-	guarded := []string{"/api/network/approve", "/api/network/revoke", "/api/network/sync"}
-	for _, path := range guarded {
+	guarded := []struct{ method, path string }{
+		{"POST", "/api/network/approve"},
+		{"POST", "/api/network/revoke"},
+		{"POST", "/api/network/sync"},
+		{"GET", "/api/peers"},
+		{"POST", "/api/peers"},
+		{"DELETE", "/api/peers"},
+		{"POST", "/api/bootstrap"},
+		{"GET", "/api/exit-node"},
+		{"POST", "/api/exit-node"},
+		{"GET", "/api/client-exit"},
+		{"POST", "/api/client-exit"},
+		{"GET", "/api/devices"},
+		{"POST", "/api/devices"},
+		{"PUT", "/api/devices"},
+		{"DELETE", "/api/devices"},
+		{"GET", "/api/devices/hosts"},
+	}
+	for _, g := range guarded {
 		// non-mesh LAN caller -> 403
-		req := httptest.NewRequest("POST", path, strings.NewReader("{}"))
+		req := httptest.NewRequest(g.method, g.path, strings.NewReader("{}"))
 		req.RemoteAddr = "192.168.1.50:5555"
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
-			t.Errorf("%s from LAN: want 403, got %d", path, rec.Code)
+			t.Errorf("%s %s from LAN: want 403, got %d", g.method, g.path, rec.Code)
 		}
+	}
+}
+
+// TestContractMeshWithoutToken confirms a mesh-address caller with no/invalid
+// bearer token gets 401 (distinct from the 403 an off-mesh LAN caller gets),
+// spot-checked on one representative newly-gated route.
+func TestContractMeshWithoutToken(t *testing.T) {
+	srv := contractServer(t, "")
+	req := httptest.NewRequest("GET", "/api/peers", nil)
+	req.RemoteAddr = "[200:1234::5]:5555" // on-mesh (0200::/7), no token
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("mesh caller w/o token: want 401, got %d", rec.Code)
 	}
 }
 

@@ -51,10 +51,12 @@ func New(cfg config.Config) *Server {
 func (s *Server) routes() {
 	s.mux.HandleFunc("/api/status", s.handleStatus)
 	s.mux.HandleFunc("/api/self", s.handleSelf)
-	s.mux.HandleFunc("GET /api/peers", s.handlePeers)
-	s.mux.HandleFunc("POST /api/peers", s.handleAddPeer)
-	s.mux.HandleFunc("DELETE /api/peers", s.handleRemovePeer)
-	s.mux.HandleFunc("POST /api/bootstrap", s.handleBootstrap)
+
+	// Peer/bootstrap management: all mesh-topology-affecting, admin-gated.
+	s.mux.HandleFunc("GET /api/peers", s.requireAdmin(s.handlePeers))
+	s.mux.HandleFunc("POST /api/peers", s.requireAdmin(s.handleAddPeer))
+	s.mux.HandleFunc("DELETE /api/peers", s.requireAdmin(s.handleRemovePeer))
+	s.mux.HandleFunc("POST /api/bootstrap", s.requireAdmin(s.handleBootstrap))
 
 	// Network membership: status + join-request are open/mesh-reachable;
 	// create/enforcement require admin; export-key is loopback-only.
@@ -80,17 +82,21 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/devices", s.localOnly(s.handleAdminAdd))
 	s.mux.HandleFunc("DELETE /api/admin/devices/{id}", s.localOnly(s.handleAdminRevoke))
 
-	// Peering invite, exit-node gateway, device book, client-exit routing.
+	// Peering invite: unauthenticated by design (this is the QR/link a new
+	// device scans to learn how to peer in, before it has any credential).
 	s.mux.HandleFunc("GET /api/invite", s.handleInvite)
-	s.mux.HandleFunc("GET /api/exit-node", s.handleExitNodeStatus)
-	s.mux.HandleFunc("POST /api/exit-node", s.handleExitNodeSet)
-	s.mux.HandleFunc("GET /api/client-exit", s.handleClientExitStatus)
-	s.mux.HandleFunc("POST /api/client-exit", s.handleClientExitSet)
-	s.mux.HandleFunc("GET /api/devices", s.handleDevicesList)
-	s.mux.HandleFunc("POST /api/devices", s.handleDevicesAdd)
-	s.mux.HandleFunc("PUT /api/devices", s.handleDevicesUpdate)
-	s.mux.HandleFunc("DELETE /api/devices", s.handleDevicesRemove)
-	s.mux.HandleFunc("GET /api/devices/hosts", s.handleDevicesHosts)
+
+	// Exit-node gateway, device book, client-exit routing: all admin-gated —
+	// each mutates routing/forwarding state or discloses topology.
+	s.mux.HandleFunc("GET /api/exit-node", s.requireAdmin(s.handleExitNodeStatus))
+	s.mux.HandleFunc("POST /api/exit-node", s.requireAdmin(s.handleExitNodeSet))
+	s.mux.HandleFunc("GET /api/client-exit", s.requireAdmin(s.handleClientExitStatus))
+	s.mux.HandleFunc("POST /api/client-exit", s.requireAdmin(s.handleClientExitSet))
+	s.mux.HandleFunc("GET /api/devices", s.requireAdmin(s.handleDevicesList))
+	s.mux.HandleFunc("POST /api/devices", s.requireAdmin(s.handleDevicesAdd))
+	s.mux.HandleFunc("PUT /api/devices", s.requireAdmin(s.handleDevicesUpdate))
+	s.mux.HandleFunc("DELETE /api/devices", s.requireAdmin(s.handleDevicesRemove))
+	s.mux.HandleFunc("GET /api/devices/hosts", s.requireAdmin(s.handleDevicesHosts))
 
 	// All non-/api paths are served from the static frontend build.
 	s.mux.Handle("/", s.staticHandler())
