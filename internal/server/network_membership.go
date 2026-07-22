@@ -129,10 +129,11 @@ func isMemberAddress(state map[string]any, addr string) bool {
 
 func (s *Server) handleNetworkApprove(w http.ResponseWriter, r *http.Request) {
 	s.networkMutate(w, r, func(nodeKey string) error {
-		if _, err := network.Approve(s.cfg.NetworkStateFile, nodeKey); err != nil {
+		state, err := network.Approve(s.cfg.NetworkStateFile, nodeKey)
+		if err != nil {
 			return err
 		}
-		return s.reapplyEnforcement(network.LoadState(s.cfg.NetworkStateFile))
+		return s.reapplyEnforcement(state)
 	})
 }
 
@@ -145,10 +146,11 @@ func (s *Server) handleNetworkDeny(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleNetworkRevoke(w http.ResponseWriter, r *http.Request) {
 	s.networkMutate(w, r, func(nodeKey string) error {
-		if _, err := network.Revoke(s.cfg.NetworkStateFile, nodeKey); err != nil {
+		state, err := network.Revoke(s.cfg.NetworkStateFile, nodeKey)
+		if err != nil {
 			return err
 		}
-		return s.reapplyEnforcement(network.LoadState(s.cfg.NetworkStateFile))
+		return s.reapplyEnforcement(state)
 	})
 }
 
@@ -232,8 +234,10 @@ func (s *Server) handleNetworkPrivateMode(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Could not update node config"})
 		return
 	}
-	state["private_mode"] = body.Enabled
-	network.SaveState(s.cfg.NetworkStateFile, state)
+	if _, err := network.SetPrivateMode(s.cfg.NetworkStateFile, body.Enabled); err != nil {
+		netError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "private_mode_updated", "enabled": body.Enabled,
 		"note": "Applies on node restart; membership firewall is immediate.",

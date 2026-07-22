@@ -69,14 +69,9 @@ func (s *Server) handleNetworkEnforcement(w http.ResponseWriter, r *http.Request
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 
-	state := network.LoadState(s.cfg.NetworkStateFile)
-	if network.PublicStatus(state)["role"] == network.RoleNone {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Join or create a network first"})
-		return
-	}
-	state["enforcement"] = body.Enabled
-	if err := network.SaveState(s.cfg.NetworkStateFile, state); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+	state, err := network.SetEnforcement(s.cfg.NetworkStateFile, body.Enabled)
+	if err != nil {
+		netError(w, err)
 		return
 	}
 	var ferr error

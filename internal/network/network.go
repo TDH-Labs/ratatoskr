@@ -478,6 +478,42 @@ func ApplySyncedRoster(path string, roster map[string]any) (map[string]any, erro
 	return state, nil
 }
 
+// SetEnforcement toggles the membership firewall flag under stateMu. Callers
+// previously did their own unlocked LoadState/mutate/SaveState here, racing
+// against Approve/Revoke's locked read-modify-write and silently reverting a
+// completed revocation if the two interleaved.
+func SetEnforcement(path string, enabled bool) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
+	state := LoadState(path)
+	if role(state) == RoleNone {
+		return nil, &NetworkError{"Join or create a network first"}
+	}
+	state["enforcement"] = enabled
+	if err := SaveState(path, state); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+// SetPrivateMode toggles the private-mode flag under stateMu, for the same
+// reason SetEnforcement exists.
+func SetPrivateMode(path string, enabled bool) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
+	state := LoadState(path)
+	if role(state) == RoleNone {
+		return nil, &NetworkError{"Join or create a network first"}
+	}
+	state["private_mode"] = enabled
+	if err := SaveState(path, state); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
 // Leave resets this node to belonging to no network. The last-known roster
 // version is preserved as min_roster_version so a subsequent re-join can't be
 // tricked by a stale-but-validly-signed roster (see ApplySyncedRoster) — a
