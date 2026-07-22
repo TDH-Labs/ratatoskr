@@ -42,9 +42,10 @@ func New(cfg config.Config) *Server {
 	if cfg.RateLimitRPS > 0 {
 		rl = newRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
 	}
-	s.handler = corsMiddleware(cfg.CORSOrigins,
-		rateLimitMiddleware(rl,
-			bodyLimitMiddleware(cfg.MaxBodyBytes, s.mux)))
+	s.handler = securityHeadersMiddleware(
+		corsMiddleware(cfg.CORSOrigins,
+			rateLimitMiddleware(rl,
+				bodyLimitMiddleware(cfg.MaxBodyBytes, s.mux))))
 	return s
 }
 

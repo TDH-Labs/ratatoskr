@@ -13,18 +13,44 @@ interface PairingPayload {
 
 /** Parses a pairing QR's payload — {"base_url":"...","token":"rk_..."} — from
  * either a decoded QR string or pasted text. A bare "rk_..." token is also
- * accepted (same-origin remote-control mode, no base_url). */
+ * accepted (same-origin remote-control mode, no base_url). A non-empty
+ * base_url must be a valid http(s) URL — rejecting the whole payload
+ * otherwise — so a crafted QR can't smuggle in a javascript:/data:/file:
+ * scheme via a field the app later persists and displays. */
 function parsePairingPayload(text: string): PairingPayload | null {
   try {
     const obj = JSON.parse(text);
     if (typeof obj?.token === 'string') {
-      return { base_url: typeof obj.base_url === 'string' ? obj.base_url : '', token: obj.token };
+      const base_url = typeof obj.base_url === 'string' ? obj.base_url : '';
+      if (base_url && !isHttpUrl(base_url)) return null;
+      return { base_url, token: obj.token };
     }
   } catch {
     // Not JSON.
   }
   if (text.startsWith('rk_')) return { base_url: '', token: text };
   return null;
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** The host to show in the explicit "you are about to connect to X"
+ * confirmation line — null when baseUrl isn't a parseable http(s) URL
+ * (including empty, meaning "this device"). */
+function targetHost(baseUrl: string): string | null {
+  if (!baseUrl) return null;
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return null;
+  }
 }
 
 export default function ConnectPage() {
@@ -48,6 +74,11 @@ export default function ConnectPage() {
   };
 
   const handleConnect = async () => {
+    if (baseUrl && !isHttpUrl(baseUrl)) {
+      setStatus('error');
+      setError('Node URL must be a valid http:// or https:// address');
+      return;
+    }
     setStatus('testing');
     setError(null);
     const previous = getRemoteConfig();
@@ -140,9 +171,21 @@ export default function ConnectPage() {
             />
           </div>
 
+          <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+            {targetHost(baseUrl) ? (
+              <>
+                Connecting to <span className="font-mono font-medium">{targetHost(baseUrl)}</span>
+              </>
+            ) : baseUrl ? (
+              <span className="text-red-600">Not a valid http:// or https:// URL</span>
+            ) : (
+              'Connecting to this device'
+            )}
+          </p>
+
           <button
             onClick={handleConnect}
-            disabled={!token || status === 'testing'}
+            disabled={!token || status === 'testing' || (!!baseUrl && !targetHost(baseUrl))}
             className="w-full bg-emerald-500 hover:bg-emerald-600 disabled:bg-emerald-300 text-white font-medium py-2.5 px-4 rounded-lg flex items-center justify-center gap-2"
           >
             {status === 'testing' ? (
