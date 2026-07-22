@@ -72,8 +72,8 @@ func installFake(t *testing.T) *fakePlatform {
 		setForwarding, readForwarding, applyExitRules, removeExitRules, exitRulesPresent = o1, o2, o3, o4, o5
 		addClientRoute, delClientRoute, clientRouteActive = o6, o7, o8
 	})
-	setForwarding = func(on bool) error { f.forwarding = on; return nil }
-	readForwarding = func() bool { return f.forwarding }
+	setForwarding = func(ifname string, on bool) error { f.forwarding = on; return nil }
+	readForwarding = func(ifname string) bool { return f.forwarding }
 	applyExitRules = func(rs ExitRuleSet) error { f.applied = rs; f.installed = true; return nil }
 	removeExitRules = func(ExitRuleSet) error { f.installed = false; return nil }
 	exitRulesPresent = func(ExitRuleSet) bool { return f.installed }

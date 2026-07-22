@@ -35,7 +35,7 @@ var (
 // membership is enforced); empty means the whole mesh.
 func Enable(statePath string, sources []string) (map[string]any, error) {
 	sources = defaultSources(sources)
-	if err := setForwarding(true); err != nil {
+	if err := setForwarding(IfName(), true); err != nil {
 		return nil, err
 	}
 	if err := applyExitRules(BuildExitRules(IfName(), sources)); err != nil {
@@ -51,7 +51,7 @@ func Disable(statePath string) (map[string]any, error) {
 	if err := removeExitRules(BuildExitRules(IfName(), sources)); err != nil {
 		return nil, err
 	}
-	if err := setForwarding(false); err != nil {
+	if err := setForwarding(IfName(), false); err != nil {
 		return nil, err
 	}
 	WriteState(statePath, map[string]any{"exit_node": false})
@@ -63,7 +63,7 @@ func Status(statePath string) map[string]any {
 	sources := savedSources(statePath)
 	return map[string]any{
 		"enabled":           exitRulesPresent(BuildExitRules(IfName(), sources)),
-		"forwarding":        readForwarding(),
+		"forwarding":        readForwarding(IfName()),
 		"interface":         IfName(),
 		"scoped_to_members": ScopedToMembers(sources),
 		"advertised_prefix": AdvertisedPrefix,

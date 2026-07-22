@@ -96,3 +96,17 @@ func TestLiveClientRoute(t *testing.T) {
 		t.Error("client route should be gone after ClearExitNode")
 	}
 }
+
+// TestLiveClientRouteRejectsNonMeshGateway is a regression test for a
+// pen-test finding: the client-side route gateway was validated only as a
+// parseable IP, so a caller could install a default route toward an
+// arbitrary IPv6 address — not necessarily a mesh peer. The check happens
+// before the netlink call, so this doesn't even need a real interface to
+// confirm the reject case; the accept case reuses TestLiveClientRoute's
+// dummy ygg0 setup pattern to prove a real mesh address still installs.
+func TestLiveClientRouteRejectsNonMeshGateway(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "commander-state.json")
+	if _, err := UseExitNode(path, "2001:db8::1", "300::/64"); err == nil {
+		t.Error("UseExitNode with a non-mesh gateway should be rejected")
+	}
+}

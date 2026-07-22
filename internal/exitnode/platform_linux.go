@@ -12,24 +12,34 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"github.com/vishvananda/netlink"
+
+	"github.com/tdhlabs/ratatoskr/internal/devices"
 )
 
-const forwardingSysctl = "/proc/sys/net/ipv6/conf/all/forwarding"
 const exitTable = "ratatoskr-exit"
 
-func platformSetForwarding(on bool) error {
+// forwardingSysctl targets the mesh interface specifically (conf/<ifname>/
+// forwarding), not conf/all/forwarding — the previous host-wide sysctl meant
+// Enable turned on IPv6 forwarding for every interface, and Disable
+// unconditionally forced it back to 0 with no regard for whatever the host's
+// own setting was before Enable ran.
+func forwardingSysctl(ifname string) string {
+	return "/proc/sys/net/ipv6/conf/" + ifname + "/forwarding"
+}
+
+func platformSetForwarding(ifname string, on bool) error {
 	v := []byte("0\n")
 	if on {
 		v = []byte("1\n")
 	}
-	if err := os.WriteFile(forwardingSysctl, v, 0o644); err != nil {
+	if err := os.WriteFile(forwardingSysctl(ifname), v, 0o644); err != nil {
 		return fmt.Errorf("could not set IPv6 forwarding: %w", err)
 	}
 	return nil
 }
 
-func platformReadForwarding() bool {
-	data, err := os.ReadFile(forwardingSysctl)
+func platformReadForwarding(ifname string) bool {
+	data, err := os.ReadFile(forwardingSysctl(ifname))
 	if err != nil {
 		return false
 	}
@@ -125,10 +135,6 @@ func exitTableExists(c *nftables.Conn) bool {
 // --- client-side routing via netlink ---
 
 func platformAddClientRoute(prefix, address, ifname string) error {
-	link, err := netlink.LinkByName(ifname)
-	if err != nil {
-		return err
-	}
 	_, dst, err := net.ParseCIDR(prefix)
 	if err != nil {
 		return fmt.Errorf("invalid prefix %q: %w", prefix, err)
@@ -136,6 +142,19 @@ func platformAddClientRoute(prefix, address, ifname string) error {
 	gw := net.ParseIP(address)
 	if gw == nil {
 		return fmt.Errorf("invalid exit address %q", address)
+	}
+	// Reject a gateway outside the Yggdrasil mesh range: without this, any
+	// caller of UseExitNode (which the HTTP layer now gates, but this is
+	// defense-in-depth for e.g. an authenticated-but-malicious admin token)
+	// could install a default route toward an arbitrary IPv6 address. Checked
+	// before touching netlink so it's the same pure/cheap validation whether
+	// or not the interface actually exists.
+	if !devices.IsYggAddress(address) {
+		return fmt.Errorf("exit gateway %q is not a Yggdrasil mesh address", address)
+	}
+	link, err := netlink.LinkByName(ifname)
+	if err != nil {
+		return err
 	}
 	// RouteReplace is idempotent: it adds or overwrites.
 	return netlink.RouteReplace(&netlink.Route{

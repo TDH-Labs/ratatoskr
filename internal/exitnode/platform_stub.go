@@ -7,9 +7,9 @@ package exitnode
 // model and the enable/disable state machine are still exercised by tests, which
 // inject fakes over these vars.
 
-func platformSetForwarding(bool) error { return ErrUnsupported }
+func platformSetForwarding(ifname string, on bool) error { return ErrUnsupported }
 
-func platformReadForwarding() bool { return false }
+func platformReadForwarding(ifname string) bool { return false }
 
 func platformApplyExitRules(ExitRuleSet) error { return ErrUnsupported }
 
