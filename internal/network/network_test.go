@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 type rosterFixture struct {
@@ -324,6 +325,58 @@ func TestImportKeyContinuesVersionChain(t *testing.T) {
 	}
 	if v := toInt(asMap(co["roster"])["version"]); v != 3 {
 		t.Errorf("imported+re-signed version = %d, want 3 (continuing from imported v2, not resetting to 1)", v)
+	}
+}
+
+// TestAddJoinRequestCapped is a regression test for a pen-test finding:
+// POST /api/network/join-request is unauthenticated + mesh-reachable, and
+// AddJoinRequest had no cap on the pending list, so it could grow unbounded.
+func TestAddJoinRequestCapped(t *testing.T) {
+	path := tmpState(t)
+	if _, err := CreateNetwork(path, "Owner", "200:aaaa::1", "ownerkey"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxPendingRequests; i++ {
+		nodeKey := "pending-" + string(rune('a'+i%26)) + string(rune('0'+i/26))
+		if _, err := AddJoinRequest(path, "dev", "200::2", nodeKey); err != nil {
+			t.Fatalf("AddJoinRequest(%d): %v", i, err)
+		}
+	}
+	if _, err := AddJoinRequest(path, "dev", "200::2", "one-too-many"); err == nil {
+		t.Error("AddJoinRequest past the cap should be refused")
+	}
+	state := LoadState(path)
+	if got := len(toList(state["pending"])); got != maxPendingRequests {
+		t.Errorf("pending count = %d, want %d (capped)", got, maxPendingRequests)
+	}
+}
+
+// TestAddJoinRequestPrunesStale is a regression test for the same finding:
+// a request nobody ever approved/denied stayed in the pending list forever.
+func TestAddJoinRequestPrunesStale(t *testing.T) {
+	path := tmpState(t)
+	state, err := CreateNetwork(path, "Owner", "200:aaaa::1", "ownerkey")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().UTC().Add(-pendingTTL - time.Hour).Format("2006-01-02T15:04:05-07:00")
+	state["pending"] = []any{
+		map[string]any{"name": "old", "ygg_address": "200::9", "node_key": "stalekey", "requested": stale},
+	}
+	if err := SaveState(path, state); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := AddJoinRequest(path, "new", "200::3", "freshkey"); err != nil {
+		t.Fatal(err)
+	}
+	final := LoadState(path)
+	pending := toList(final["pending"])
+	if len(pending) != 1 {
+		t.Fatalf("pending = %v, want 1 entry (stale one pruned)", pending)
+	}
+	if mstr(asMap(pending[0]), "node_key") != "freshkey" {
+		t.Errorf("survivor = %v, want freshkey", pending[0])
 	}
 }
 

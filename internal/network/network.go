@@ -33,6 +33,16 @@ const (
 	RoleMember = "member" // holds only the pinned public key + cached roster
 )
 
+const (
+	// maxPendingRequests caps AddJoinRequest's pending list: it's open/
+	// unauthenticated by design (a prospective member has no credential yet),
+	// so without a cap the state file could grow unboundedly.
+	maxPendingRequests = 50
+	// pendingTTL prunes join requests nobody ever approved/denied, so the
+	// list stays bounded over time even absent an explicit cap hit.
+	pendingTTL = 24 * time.Hour
+)
+
 // NetworkError is returned for invalid membership operations.
 type NetworkError struct{ Msg string }
 
@@ -251,11 +261,18 @@ func AddJoinRequest(path, name, yggAddr, nodeKey string) (map[string]any, error)
 			return nil, &NetworkError{"Device is already a member"}
 		}
 	}
-	pending := toList(state["pending"])
+	pending := prunePending(toList(state["pending"]))
+	state["pending"] = pending
+
 	for _, p := range pending {
 		if mstr(asMap(p), "node_key") == nodeKey {
+			SaveState(path, state)                          // persist the prune even on the dedup path
 			return map[string]any{"status": "pending"}, nil // already queued
 		}
+	}
+	if len(pending) >= maxPendingRequests {
+		SaveState(path, state) // persist the prune even though this one is refused
+		return nil, &NetworkError{"Too many pending join requests; try again later"}
 	}
 	pending = append(pending, map[string]any{
 		"name": name, "ygg_address": yggAddr, "node_key": nodeKey, "requested": nowISO(),
@@ -265,6 +282,21 @@ func AddJoinRequest(path, name, yggAddr, nodeKey string) (map[string]any, error)
 		return nil, err
 	}
 	return map[string]any{"status": "pending"}, nil
+}
+
+// prunePending drops join requests older than pendingTTL. An unparseable
+// "requested" timestamp is kept rather than dropped, so a request is never
+// silently lost to a formatting quirk.
+func prunePending(pending []any) []any {
+	cutoff := time.Now().UTC().Add(-pendingTTL)
+	out := make([]any, 0, len(pending))
+	for _, p := range pending {
+		t, err := time.Parse("2006-01-02T15:04:05-07:00", mstr(asMap(p), "requested"))
+		if err != nil || t.After(cutoff) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // Approve promotes a pending request to a member and re-signs the roster.
