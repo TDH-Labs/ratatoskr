@@ -244,16 +244,20 @@ func (s *Server) handleNetworkPrivateMode(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// handleNetworkImportKey makes this node a co-owner by importing the key. localOnly.
+// handleNetworkImportKey makes this node a co-owner by importing the key
+// (encrypted_privkey/salt from ExportKey's export, plus the passphrase used
+// to create it). localOnly.
 func (s *Server) handleNetworkImportKey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		NetworkPrivkey string         `json:"network_privkey"`
-		Name           string         `json:"name"`
-		Roster         map[string]any `json:"roster"`
+		EncryptedPrivkey string         `json:"encrypted_privkey"`
+		Passphrase       string         `json:"passphrase"`
+		Salt             string         `json:"salt"`
+		Name             string         `json:"name"`
+		Roster           map[string]any `json:"roster"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
-	if body.NetworkPrivkey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "network_privkey is required"})
+	if body.EncryptedPrivkey == "" || body.Salt == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "encrypted_privkey and salt are required"})
 		return
 	}
 	address, key, err := s.selfIdentity()
@@ -265,7 +269,7 @@ func (s *Server) handleNetworkImportKey(w http.ResponseWriter, r *http.Request) 
 	if name == "" {
 		name = "admin"
 	}
-	if _, err := network.ImportKey(s.cfg.NetworkStateFile, body.NetworkPrivkey, name, address, key, body.Roster); err != nil {
+	if _, err := network.ImportKey(s.cfg.NetworkStateFile, body.EncryptedPrivkey, body.Passphrase, body.Salt, name, address, key, body.Roster); err != nil {
 		netError(w, err)
 		return
 	}

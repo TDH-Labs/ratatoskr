@@ -65,7 +65,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/network/create", s.requireAdmin(s.handleNetworkCreate))
 	s.mux.HandleFunc("POST /api/network/enforcement", s.requireAdmin(s.handleNetworkEnforcement))
 	s.mux.HandleFunc("POST /api/network/join-request", s.handleNetworkJoinRequest)
-	s.mux.HandleFunc("GET /api/network/export-key", s.localOnly(s.handleNetworkExportKey))
+	s.mux.HandleFunc("POST /api/network/export-key", s.localOnly(s.handleNetworkExportKey))
 
 	s.mux.HandleFunc("GET /api/network/invite", s.requireAdmin(s.handleNetworkInvite))
 	s.mux.HandleFunc("POST /api/network/join", s.requireAdmin(s.handleNetworkJoin))

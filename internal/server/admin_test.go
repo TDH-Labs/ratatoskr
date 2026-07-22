@@ -183,7 +183,7 @@ func TestManagementRejectsNonMesh(t *testing.T) {
 func TestKeyExportLoopbackOnly(t *testing.T) {
 	srv := adminServer(t)
 	token, _ := enroll(t, srv)
-	code, _ := call(t, srv, http.MethodGet, "/api/network/export-key", "", meshA, token)
+	code, _ := call(t, srv, http.MethodPost, "/api/network/export-key", `{"passphrase":"x"}`, meshA, token)
 	if code != http.StatusForbidden {
 		t.Fatalf("export-key off loopback: want 403, got %d", code)
 	}

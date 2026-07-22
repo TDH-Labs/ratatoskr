@@ -89,9 +89,15 @@ func (s *Server) handleNetworkEnforcement(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, status)
 }
 
-// handleNetworkExportKey returns the network private key. localOnly.
+// handleNetworkExportKey returns the network private key, encrypted under a
+// caller-supplied passphrase. localOnly. POST (not GET) since it now needs a
+// JSON body to carry the passphrase.
 func (s *Server) handleNetworkExportKey(w http.ResponseWriter, r *http.Request) {
-	exported, err := network.ExportKey(s.cfg.NetworkStateFile)
+	var body struct {
+		Passphrase string `json:"passphrase"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	exported, err := network.ExportKey(s.cfg.NetworkStateFile, body.Passphrase)
 	if err != nil {
 		netError(w, err)
 		return

@@ -376,20 +376,33 @@ func Revoke(path, nodeKey string) (map[string]any, error) {
 }
 
 // ExportKey returns the network private key for backup / handing to a co-admin.
-func ExportKey(path string) (map[string]any, error) {
+func ExportKey(path, passphrase string) (map[string]any, error) {
 	state := LoadState(path)
 	if role(state) != RoleOwner {
 		return nil, &NetworkError{"Only an owner can export the network key"}
 	}
+	if passphrase == "" {
+		return nil, &NetworkError{"A passphrase is required to export the network key"}
+	}
+	seed, err := hex.DecodeString(mstr(state, "network_privkey"))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, &NetworkError{"Invalid network key"}
+	}
+	ciphertext, salt, err := encryptSeed(seed, passphrase)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
-		"network_id":      state["network_id"],
-		"network_privkey": state["network_privkey"],
-		"roster":          state["roster"],
+		"network_id":        state["network_id"],
+		"encrypted_privkey": ciphertext,
+		"salt":              salt,
+		"roster":            state["roster"],
 	}, nil
 }
 
-// ImportKey makes this node a co-owner by importing the network private key.
-func ImportKey(path, networkPrivkey, selfName, yggAddr, nodeKey string, roster map[string]any) (map[string]any, error) {
+// ImportKey makes this node a co-owner by importing the network private key,
+// decrypting it with passphrase (see ExportKey).
+func ImportKey(path, encryptedPrivkey, passphrase, salt, selfName, yggAddr, nodeKey string, roster map[string]any) (map[string]any, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
@@ -397,10 +410,17 @@ func ImportKey(path, networkPrivkey, selfName, yggAddr, nodeKey string, roster m
 	if role(state) != RoleNone {
 		return nil, &NetworkError{"This node already belongs to a network"}
 	}
-	seed, err := hex.DecodeString(networkPrivkey)
-	if err != nil || len(seed) != ed25519.SeedSize {
+	if passphrase == "" {
+		return nil, &NetworkError{"A passphrase is required to import the network key"}
+	}
+	seed, err := decryptSeed(encryptedPrivkey, salt, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	if len(seed) != ed25519.SeedSize {
 		return nil, &NetworkError{"Invalid network key"}
 	}
+	networkPrivkey := hex.EncodeToString(seed)
 	priv := ed25519.NewKeyFromSeed(seed)
 	networkID := hex.EncodeToString(priv[ed25519.SeedSize:])
 

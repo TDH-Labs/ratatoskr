@@ -83,7 +83,7 @@ func TestContractParity(t *testing.T) {
 		{"sync", "POST", "/api/network/sync", "", []int{400}, []string{"error"}},
 		{"enforcement", "POST", "/api/network/enforcement", `{"enabled":false}`, []int{400}, []string{"error"}},
 		{"private-mode", "POST", "/api/network/private-mode", `{"enabled":false}`, []int{400}, []string{"error"}},
-		{"export-key", "GET", "/api/network/export-key", "", []int{400}, []string{"error"}},
+		{"export-key", "POST", "/api/network/export-key", `{"passphrase":"x"}`, []int{400}, []string{"error"}},
 		{"import-key", "POST", "/api/network/import-key", `{}`, []int{400}, []string{"error"}},
 		{"leave", "POST", "/api/network/leave", "", []int{200}, []string{"role"}},
 		{"admin-list", "GET", "/api/admin/devices", "", []int{200}, []string{"devices"}},

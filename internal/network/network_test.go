@@ -158,14 +158,20 @@ func TestExportImportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exp, err := ExportKey(ownerPath)
+	exp, err := ExportKey(ownerPath, "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	// Wrong passphrase must fail cleanly, not garbage-decrypt.
+	coPathWrong := tmpState(t)
+	if _, err := ImportKey(coPathWrong, mstr(exp, "encrypted_privkey"), "wrong passphrase", mstr(exp, "salt"), "Co", "202:cccc::3", "cokey", asMap(exp["roster"])); err == nil {
+		t.Error("ImportKey with the wrong passphrase should fail")
+	}
+
 	// Import on a fresh node → same network id, owner role.
 	coPath := tmpState(t)
-	co, err := ImportKey(coPath, mstr(exp, "network_privkey"), "Co", "202:cccc::3", "cokey", asMap(exp["roster"]))
+	co, err := ImportKey(coPath, mstr(exp, "encrypted_privkey"), "correct horse battery staple", mstr(exp, "salt"), "Co", "202:cccc::3", "cokey", asMap(exp["roster"]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,13 +319,13 @@ func TestImportKeyContinuesVersionChain(t *testing.T) {
 	if _, err := Approve(ownerPath, "phonekey"); err != nil { // v2
 		t.Fatal(err)
 	}
-	exp, err := ExportKey(ownerPath)
+	exp, err := ExportKey(ownerPath, "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	coPath := tmpState(t)
-	co, err := ImportKey(coPath, mstr(exp, "network_privkey"), "Co", "202:cccc::3", "cokey", asMap(exp["roster"]))
+	co, err := ImportKey(coPath, mstr(exp, "encrypted_privkey"), "correct horse battery staple", mstr(exp, "salt"), "Co", "202:cccc::3", "cokey", asMap(exp["roster"]))
 	if err != nil {
 		t.Fatal(err)
 	}
