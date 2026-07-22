@@ -10,12 +10,16 @@ import (
 // different node's API (the "Connect to a node" remote-control flow).
 //
 // Auth here is a bearer token in the Authorization header, never cookies, so
-// there are no ambient credentials and CSRF does not apply — a wildcard origin
-// is safe because a third-party site still cannot read another origin's token.
-// Origins can be locked down with RATATOSKR_CORS_ORIGINS (comma-separated) for
-// defence in depth. Static asset paths are left untouched.
+// there are no ambient credentials and CSRF does not apply *for token-gated
+// routes* — a wildcard origin can't read another origin's token. But that
+// reasoning doesn't cover routes with no auth at all, so wildcard is opt-in,
+// not the default: an empty RATATOSKR_CORS_ORIGINS means same-origin only
+// (cross-origin requests get no Access-Control-Allow-Origin and fail closed).
+// Set RATATOSKR_CORS_ORIGINS=* to enable the cross-origin remote-control flow,
+// or a comma-separated allowlist for a specific set of origins. Static asset
+// paths are left untouched.
 func corsMiddleware(origins string, next http.Handler) http.Handler {
-	allowAll := origins == "" || origins == "*"
+	allowAll := origins == "*"
 	allowed := map[string]bool{}
 	if !allowAll {
 		for _, o := range strings.Split(origins, ",") {

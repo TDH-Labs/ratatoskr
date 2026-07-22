@@ -53,7 +53,7 @@ func Load() Config {
 		PublicAddress:    os.Getenv("PUBLIC_ADDRESS"),
 		ListenAddr:       listenAddr(),
 		BackendVersion:   "0.5.0",
-		CORSOrigins:      envOr("RATATOSKR_CORS_ORIGINS", "*"),
+		CORSOrigins:      envOr("RATATOSKR_CORS_ORIGINS", ""),           // "" = same-origin only; set "*" to opt into cross-origin remote control
 		MaxBodyBytes:     envOrInt64("RATATOSKR_MAX_BODY_BYTES", 1<<20), // 1 MiB
 		RateLimitRPS:     envOrFloat("RATATOSKR_RATE_LIMIT_RPS", 20),
 		RateLimitBurst:   int(envOrInt64("RATATOSKR_RATE_LIMIT_BURST", 40)),
