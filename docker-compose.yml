@@ -40,22 +40,35 @@ services:
     # improvement — accepted as a structural limitation of this pairing, not
     # fixable without moving yggdrasil off host networking (a bigger change).
     #
-    # cap_drop: ALL + the two adds below is the minimal set for the admin
-    # socket + firewall/exit-node nftables/netlink calls this container makes
-    # (live-verified: socket connect and a real nftables apply both worked
-    # under this exact set). The one thing NOT independently confirmed here:
-    # writing /proc/sys/net/ipv6/conf/<ifname>/forwarding for exit-node mode
-    # failed in the local sandbox used to test this compose file, but with
-    # the *unchanged*, pre-existing capability set too (not something this
-    # pass's cap_drop introduced) — a Docker/proc-mount quirk of that sandbox,
-    # not evidence of a real regression. Re-verify exit-node enable/disable
-    # on the actual deployment host before considering this phase done.
+    # cap_drop: ALL + the two adds below is the minimal capability set for the
+    # admin socket + firewall/exit-node nftables/netlink calls this container
+    # makes (live-verified: socket connect and a real nftables apply both
+    # worked under this exact set, with no security_opt at all).
+    #
+    # security_opt systempaths=unconfined is separately required for exit-node
+    # mode specifically: enabling it writes /proc/sys/net/ipv6/conf/<ifname>/
+    # forwarding, and Docker masks/read-onlys /proc/sys by default for every
+    # non-privileged container — root-cause diagnosed and confirmed live:
+    # NET_ADMIN (even plus SYS_ADMIN) does not unmask it; only systempaths=
+    # unconfined or full privileged does. Live-verified end-to-end (a real
+    # yggdrasil container's interface, a real ratatoskrd binary, a real
+    # POST /api/exit-node call) that this combination — NOT privileged, NOT
+    # extra capabilities — makes exit-node enable/disable work. Docker
+    # refuses any bind-mount targeting a path inside /proc at all (tried; it
+    # errors "cannot be mounted because it is inside /proc"), so there is no
+    # more targeted way to unmask only /proc/sys/net short of this flag.
+    # It's still meaningfully narrower than privileged: true — capabilities
+    # stay capped at cap_drop: ALL + the two adds above, /dev access stays
+    # limited to nothing extra, and seccomp/AppArmor confinement (a separate
+    # security_opt axis) are untouched.
     network_mode: host
     cap_drop:
       - ALL
     cap_add:
       - NET_ADMIN
       - NET_RAW
+    security_opt:
+      - systempaths=unconfined
     depends_on:
       - yggdrasil
     restart: unless-stopped
