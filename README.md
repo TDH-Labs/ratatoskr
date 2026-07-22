@@ -6,6 +6,35 @@ Ratatoskr is designed to compete with Tailscale on ease of use while maintaining
 
 > **Unofficial & independent.** Ratatoskr is a third-party project. It is **not affiliated with, endorsed by, or part of** the Yggdrasil Network project. It builds *on top of* Yggdrasil using its public admin API. "Yggdrasil" is used here only to describe the network it manages.
 
+## Not "just a VPN"
+
+Yggdrasil gets shorthanded as "a VPN," which undersells what's actually
+different about it:
+
+- **No server to run or trust.** A conventional VPN — even a mesh one — has a
+  hub: a box you rent, or a coordination server an operator runs and could be
+  compelled to hand logs over. Yggdrasil has neither. It's a fully
+  decentralized, self-organizing mesh: peer with *any one* existing node (a
+  friend, or a volunteer public peer) and get transitive reachability to
+  everyone else through routing decisions made by nodes nobody centrally
+  controls.
+- **The address *is* the identity.** A regular IP is just a routing label
+  anyone can claim — VPNs bolt on a separate certificate system to
+  authenticate who's who. Yggdrasil addresses are cryptographically derived
+  from a node's own public key, so they're self-certifying: you can't spoof
+  someone else's address without their private key. Routing and identity are
+  the same mechanism, not two systems stapled together.
+- **No NAT-traversal tax.** No port forwarding, no dynamic DNS, no "which
+  cloud region is my VPN server in" — the mesh routes around whatever
+  topology your devices happen to be behind.
+
+What Ratatoskr adds on top — the owner-approved signed roster, the membership
+firewall, remote-admin pairing — is an access-control layer for *your*
+private group within that larger mesh, not VPN plumbing. The one piece that
+*is* straightforwardly VPN functionality is the opt-in **exit node** feature
+(routing traffic through another node to exit with its IP): that's genuinely
+a VPN gateway, no asterisk needed, layered on top of everything else.
+
 ## Features
 
 - 🎯 **Sovereign**: No external accounts or centralized services
