@@ -15,8 +15,16 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"sync"
 	"time"
 )
+
+// stateMu serializes read-modify-write access to the network state file
+// across every mutating operation below. Each does an unlocked Load, mutates
+// an in-memory copy, then Saves; without a lock, concurrent requests (e.g.
+// two Approve calls for different pending devices) can each read the same
+// pre-mutation state and silently lose one another's write.
+var stateMu sync.Mutex
 
 const (
 	RoleNone   = "none"
@@ -175,6 +183,9 @@ func buildAndSign(state map[string]any) error {
 
 // CreateNetwork generates a new network key and makes this node its owner.
 func CreateNetwork(path, selfName, yggAddr, nodeKey string) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := LoadState(path)
 	if role(state) != RoleNone {
 		return nil, &NetworkError{"This node already belongs to a network"}
@@ -213,6 +224,9 @@ func CreateNetwork(path, selfName, yggAddr, nodeKey string) (map[string]any, err
 
 // AddJoinRequest queues an incoming join request on the owner.
 func AddJoinRequest(path, name, yggAddr, nodeKey string) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := LoadState(path)
 	if role(state) != RoleOwner {
 		return nil, &NetworkError{"This node does not own a network"}
@@ -240,6 +254,9 @@ func AddJoinRequest(path, name, yggAddr, nodeKey string) (map[string]any, error)
 
 // Approve promotes a pending request to a member and re-signs the roster.
 func Approve(path, nodeKey string) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := LoadState(path)
 	if role(state) != RoleOwner {
 		return nil, &NetworkError{"This node does not own a network"}
@@ -270,6 +287,9 @@ func Approve(path, nodeKey string) (map[string]any, error) {
 
 // Deny drops a pending join request.
 func Deny(path, nodeKey string) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := LoadState(path)
 	if role(state) != RoleOwner {
 		return nil, &NetworkError{"This node does not own a network"}
@@ -283,6 +303,9 @@ func Deny(path, nodeKey string) (map[string]any, error) {
 
 // Revoke removes a member and re-signs the roster.
 func Revoke(path, nodeKey string) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := LoadState(path)
 	if role(state) != RoleOwner {
 		return nil, &NetworkError{"This node does not own a network"}
@@ -320,6 +343,9 @@ func ExportKey(path string) (map[string]any, error) {
 
 // ImportKey makes this node a co-owner by importing the network private key.
 func ImportKey(path, networkPrivkey, selfName, yggAddr, nodeKey string, roster map[string]any) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := LoadState(path)
 	if role(state) != RoleNone {
 		return nil, &NetworkError{"This node already belongs to a network"}
@@ -366,6 +392,9 @@ func ImportKey(path, networkPrivkey, selfName, yggAddr, nodeKey string, roster m
 // Join pins a network and records intent to join (the request to the owner is
 // sent separately by the app layer).
 func Join(path, networkID, ownerAddr, selfName, yggAddr, nodeKey string) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := LoadState(path)
 	if role(state) != RoleNone {
 		return nil, &NetworkError{"This node already belongs to a network"}
@@ -391,6 +420,9 @@ func Join(path, networkID, ownerAddr, selfName, yggAddr, nodeKey string) (map[st
 
 // ApplySyncedRoster verifies and caches a roster pulled from the owner.
 func ApplySyncedRoster(path string, roster map[string]any) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := LoadState(path)
 	if role(state) != RoleMember {
 		return nil, &NetworkError{"Only members sync rosters"}
@@ -421,6 +453,9 @@ func ApplySyncedRoster(path string, roster map[string]any) (map[string]any, erro
 
 // Leave resets this node to belonging to no network.
 func Leave(path string) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	state := map[string]any{"role": RoleNone}
 	if err := SaveState(path, state); err != nil {
 		return nil, err
