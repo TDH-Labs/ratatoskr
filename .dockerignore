@@ -36,6 +36,14 @@ Thumbs.db
 *.log
 npm-debug.log*
 
+# Credentials / runtime state — defense in depth. Neither Dockerfile does a
+# broad COPY . . today (each COPYs specific files/dirs), so this isn't an
+# active leak, but keep these out of any build context regardless.
+.env
+.env.*
+commander-*.json
+commander-*.log
+
 # Documentation (Jekyll site files)
 _layouts
 _posts

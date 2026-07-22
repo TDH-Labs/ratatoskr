@@ -118,10 +118,16 @@ func Hash(token, salt string) string {
 	return hex.EncodeToString(h[:])
 }
 
-func randHex(n int) string {
+// randRead is indirected (rather than called directly as crypto/rand.Read)
+// so an entropy-source failure is actually testable; see admins_test.go.
+var randRead = rand.Read
+
+func randHex(n int) (string, error) {
 	b := make([]byte, n)
-	rand.Read(b)
-	return hex.EncodeToString(b)
+	if _, err := randRead(b); err != nil {
+		return "", &AdminError{"Could not generate secure random bytes: " + err.Error()}
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func adminList(state map[string]any) []any {
@@ -172,9 +178,14 @@ func AddDevice(path, name, boundAddress string, ttlDays int) (map[string]any, st
 
 	state := LoadState(path)
 	raw := make([]byte, tokenBytes)
-	rand.Read(raw)
+	if _, err := randRead(raw); err != nil {
+		return nil, "", &AdminError{"Could not generate secure random bytes: " + err.Error()}
+	}
 	token := TokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
-	salt := randHex(16)
+	salt, err := randHex(16)
+	if err != nil {
+		return nil, "", err
+	}
 	now := nowUTC()
 
 	name = strings.TrimSpace(name)
@@ -194,8 +205,12 @@ func AddDevice(path, name, boundAddress string, ttlDays int) (map[string]any, st
 		claimDeadline = iso(now.Add(claimWindow))
 	}
 
+	id, err := randHex(4)
+	if err != nil {
+		return nil, "", err
+	}
 	rec := map[string]any{
-		"id":             randHex(4),
+		"id":             id,
 		"name":           name,
 		"bound_address":  bound,
 		"token_sha256":   Hash(token, salt),

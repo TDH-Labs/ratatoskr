@@ -1,6 +1,7 @@
 package admins
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -112,5 +113,35 @@ func TestClaimWindowExpired(t *testing.T) {
 	SaveState(path, state)
 	if Verify(path, token, "200:4444::4") != nil {
 		t.Error("claim after the window must be rejected")
+	}
+}
+
+// TestAddDeviceSurfacesEntropyFailure is a regression test for a pen-test
+// finding: rand.Read's returned error was discarded (for both the token
+// itself and randHex's salt/id), so an entropy-source failure would silently
+// yield a predictable all-zero token/salt instead of surfacing an error.
+func TestAddDeviceSurfacesEntropyFailure(t *testing.T) {
+	orig := randRead
+	t.Cleanup(func() { randRead = orig })
+
+	randRead = func(b []byte) (int, error) {
+		return 0, errors.New("entropy source unavailable")
+	}
+	if _, _, err := AddDevice(tmp(t), "phone", "", DefaultTTLDays); err == nil {
+		t.Error("AddDevice should surface a rand.Read failure, not silently zero-fill")
+	}
+
+	// randHex's own error path (reached once the token itself succeeds but a
+	// later randHex call — the salt or id — fails).
+	calls := 0
+	randRead = func(b []byte) (int, error) {
+		calls++
+		if calls == 1 {
+			return len(b), nil // token succeeds
+		}
+		return 0, errors.New("entropy source unavailable")
+	}
+	if _, _, err := AddDevice(tmp(t), "phone", "", DefaultTTLDays); err == nil {
+		t.Error("AddDevice should surface a randHex (salt) failure")
 	}
 }
