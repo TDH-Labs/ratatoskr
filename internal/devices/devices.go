@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -74,12 +75,26 @@ func save(path string, devices []map[string]any) error {
 	if err != nil {
 		return &DeviceError{"Could not write device book: " + err.Error()}
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	// A unique temp name (not a predictable "path.tmp") so a pre-planted
+	// symlink can't redirect the write; os.CreateTemp's 0600 also fixes this
+	// file's previous world-readable 0644.
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return &DeviceError{"Could not write device book: " + err.Error()}
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	name := tmp.Name()
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if werr != nil {
+		os.Remove(name)
+		return &DeviceError{"Could not write device book: " + werr.Error()}
+	}
+	if cerr != nil {
+		os.Remove(name)
+		return &DeviceError{"Could not write device book: " + cerr.Error()}
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
 		return &DeviceError{"Could not write device book: " + err.Error()}
 	}
 	return nil

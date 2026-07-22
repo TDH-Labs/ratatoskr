@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/tdhlabs/ratatoskr/internal/yggconf"
@@ -123,7 +124,8 @@ func TestRoundTripPreservesData(t *testing.T) {
 }
 
 func TestWriteIsAtomicAndPrivate(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "yggdrasil.conf")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "yggdrasil.conf")
 	if err := yggconf.Write(path, map[string]any{"PrivateKey": "x"}); err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +136,136 @@ func TestWriteIsAtomicAndPrivate(t *testing.T) {
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Errorf("config perms = %o, want 600", perm)
 	}
-	// No leftover temp file.
-	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
-		t.Error("temp file should not remain after write")
+	// No leftover temp file of any name (the unique os.CreateTemp name, not
+	// just the old fixed "path.tmp").
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != filepath.Base(path) {
+			t.Errorf("leftover temp file after write: %s", e.Name())
+		}
+	}
+}
+
+// TestWriteDoesNotFollowPredictableTempSymlink is a regression test for a
+// pen-test finding: Write used to build the temp file at a fixed, predictable
+// "path.tmp" name and open it with os.WriteFile (which follows symlinks) — a
+// pre-planted symlink there could redirect the write to an arbitrary file.
+// Write now uses os.CreateTemp for a unique name, so a symlink pre-planted at
+// the old predictable path is simply never touched.
+func TestWriteDoesNotFollowPredictableTempSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "yggdrasil.conf")
+	decoy := filepath.Join(dir, "decoy")
+	if err := os.WriteFile(decoy, []byte("do not touch"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(decoy, path+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := yggconf.Write(path, map[string]any{"PrivateKey": "x"}); err != nil {
+		t.Fatal(err)
+	}
+
+	decoyContent, err := os.ReadFile(decoy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(decoyContent) != "do not touch" {
+		t.Errorf("decoy file was modified via the predictable-temp-path symlink: %q", decoyContent)
+	}
+	cfg, err := yggconf.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg["PrivateKey"] != "x" {
+		t.Errorf("config was not written to the real path: %v", cfg)
+	}
+}
+
+// TestPersistPeerConcurrentNoLostWrites is a regression test for a pen-test
+// finding: PersistPeer's read-modify-write had no lock, so concurrent calls
+// (e.g. two peers added at once) could each read the same pre-mutation
+// document and one's write would silently clobber the other's.
+func TestPersistPeerConcurrentNoLostWrites(t *testing.T) {
+	path := writeConfig(t, map[string]any{"Peers": []any{}})
+
+	const n = 20
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		uri := "tls://peer" + string(rune('a'+i)) + ":9001"
+		wg.Add(1)
+		go func(uri string) {
+			defer wg.Done()
+			yggconf.PersistPeer(path, uri, true)
+		}(uri)
+	}
+	wg.Wait()
+
+	cfg, err := yggconf.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peers, _ := cfg["Peers"].([]any)
+	if len(peers) != n {
+		t.Errorf("lost update: expected %d peers after %d concurrent adds, got %d", n, n, len(peers))
+	}
+}
+
+// TestUpdateAndPersistPeerShareTheLock is a regression test for a pen-test
+// finding: applyPrivateMode's direct Read/Write raced PersistPeer's own
+// read-modify-write on the same file. Update and PersistPeer now share one
+// lock, so interleaving calls to both must not lose either's change.
+func TestUpdateAndPersistPeerShareTheLock(t *testing.T) {
+	path := writeConfig(t, map[string]any{"Peers": []any{}, "AllowedPublicKeys": []any{}})
+
+	const n = 20
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		uri := "tls://peer" + string(rune('a'+i)) + ":9001"
+		wg.Add(1)
+		go func(uri string) {
+			defer wg.Done()
+			yggconf.PersistPeer(path, uri, true)
+		}(uri)
+	}
+	for i := 0; i < n; i++ {
+		key := "key-" + string(rune('a'+i))
+		wg.Add(1)
+		go func(key string) {
+			defer wg.Done()
+			yggconf.Update(path, func(cfg map[string]any) error {
+				keys, _ := cfg["AllowedPublicKeys"].([]any)
+				cfg["AllowedPublicKeys"] = append(keys, key)
+				return nil
+			})
+		}(key)
+	}
+	wg.Wait()
+
+	cfg, err := yggconf.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peers, _ := cfg["Peers"].([]any)
+	if len(peers) != n {
+		t.Errorf("lost peer update: expected %d peers, got %d", n, len(peers))
+	}
+	keys, _ := cfg["AllowedPublicKeys"].([]any)
+	if len(keys) != n {
+		t.Errorf("lost AllowedPublicKeys update: expected %d keys, got %d", n, len(keys))
+	}
+}
+
+func TestUpdateMissingConfigIsError(t *testing.T) {
+	err := yggconf.Update(filepath.Join(t.TempDir(), "nope.conf"), func(cfg map[string]any) error {
+		t.Error("fn should not be called for a missing config")
+		return nil
+	})
+	if err == nil {
+		t.Error("Update on a missing config should return an error, not silently start from empty")
 	}
 }

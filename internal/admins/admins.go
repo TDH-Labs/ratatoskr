@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -85,12 +86,25 @@ func SaveState(path string, state map[string]any) error {
 	if err != nil {
 		return &AdminError{"Could not write admin state: " + err.Error()}
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	// A unique temp name (not a predictable "path.tmp") so a pre-planted
+	// symlink can't redirect the write.
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return &AdminError{"Could not write admin state: " + err.Error()}
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	name := tmp.Name()
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if werr != nil {
+		os.Remove(name)
+		return &AdminError{"Could not write admin state: " + werr.Error()}
+	}
+	if cerr != nil {
+		os.Remove(name)
+		return &AdminError{"Could not write admin state: " + cerr.Error()}
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
 		return &AdminError{"Could not write admin state: " + err.Error()}
 	}
 	return nil

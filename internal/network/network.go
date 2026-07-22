@@ -15,6 +15,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -70,12 +71,26 @@ func SaveState(path string, state map[string]any) error {
 		return &NetworkError{"Could not write network state: " + err.Error()}
 	}
 	out := bytes.TrimRight(buf.Bytes(), "\n")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+	// A unique temp name (not a predictable "path.tmp") so a pre-planted
+	// symlink can't redirect the write (this file carries the network private
+	// key when this node is the owner).
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return &NetworkError{"Could not write network state: " + err.Error()}
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	name := tmp.Name()
+	_, werr := tmp.Write(out)
+	cerr := tmp.Close()
+	if werr != nil {
+		os.Remove(name)
+		return &NetworkError{"Could not write network state: " + werr.Error()}
+	}
+	if cerr != nil {
+		os.Remove(name)
+		return &NetworkError{"Could not write network state: " + cerr.Error()}
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
 		return &NetworkError{"Could not write network state: " + err.Error()}
 	}
 	return nil

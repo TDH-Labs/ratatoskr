@@ -3,6 +3,7 @@ package exitnode
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 )
 
 // ReadState reads the shared commander-state.json, returning {} on any error
@@ -31,11 +32,22 @@ func WriteState(path string, updates map[string]any) {
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, data, 0o644) != nil {
+	// A unique temp name (not a predictable "path.tmp") so a pre-planted
+	// symlink can't redirect the write; os.CreateTemp's 0600 also fixes this
+	// file's previous world-readable 0644 to match this codebase's other
+	// state files.
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return
 	}
-	os.Rename(tmp, path)
+	name := tmp.Name()
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil {
+		os.Remove(name)
+		return
+	}
+	os.Rename(name, path)
 }
 
 func savedExitIntent(path string) bool {

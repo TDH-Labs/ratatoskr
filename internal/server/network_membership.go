@@ -284,21 +284,22 @@ func (s *Server) handleNetworkLeave(w http.ResponseWriter, r *http.Request) {
 }
 
 // applyPrivateMode sets/clears AllowedPublicKeys (and drops public Peers) in the
-// Yggdrasil config. Takes effect on node restart.
+// Yggdrasil config. Takes effect on node restart. Goes through yggconf.Update
+// so this read-modify-write can't race a concurrent PersistPeer (peer add/
+// remove) clobbering each other's change to the same file.
 func (s *Server) applyPrivateMode(enabled bool, memberKeys []string) bool {
-	cfg, err := yggconf.Read(s.cfg.YggdrasilConfig)
-	if err != nil || cfg == nil {
-		return false
-	}
-	if enabled {
-		keys := make([]any, len(memberKeys))
-		for i, k := range memberKeys {
-			keys[i] = k
+	err := yggconf.Update(s.cfg.YggdrasilConfig, func(cfg map[string]any) error {
+		if enabled {
+			keys := make([]any, len(memberKeys))
+			for i, k := range memberKeys {
+				keys[i] = k
+			}
+			cfg["AllowedPublicKeys"] = keys
+			cfg["Peers"] = []any{}
+		} else {
+			cfg["AllowedPublicKeys"] = []any{}
 		}
-		cfg["AllowedPublicKeys"] = keys
-		cfg["Peers"] = []any{}
-	} else {
-		cfg["AllowedPublicKeys"] = []any{}
-	}
-	return yggconf.Write(s.cfg.YggdrasilConfig, cfg) == nil
+		return nil
+	})
+	return err == nil
 }
