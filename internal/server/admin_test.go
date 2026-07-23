@@ -42,6 +42,9 @@ func call(t *testing.T, srv http.Handler, method, path, body, remoteAddr, bearer
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.RemoteAddr = remoteAddr
+	// csrfMiddleware requires a JSON content type on state-changing requests
+	// (see csrf.go); real clients always send it.
+	r.Header.Set("Content-Type", "application/json")
 	if bearer != "" {
 		r.Header.Set("Authorization", "Bearer "+bearer)
 	}

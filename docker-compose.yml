@@ -17,6 +17,11 @@ services:
       - NET_RAW
     devices:
       - /dev/net/tun
+    # no-new-privileges blocks a setuid/setgid binary inside the image from
+    # regaining privileges this container deliberately dropped, so a foothold
+    # here can't escalate past cap_drop: ALL + the two adds above.
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     volumes:
       - yggdrasil-config:/etc/yggdrasil
@@ -67,8 +72,25 @@ services:
     cap_add:
       - NET_ADMIN
       - NET_RAW
+    #
+    # no-new-privileges is added alongside it: systempaths=unconfined widens
+    # what a foothold in this container can *read/write under /proc/sys*, so it
+    # matters more here than anywhere else that a setuid binary can't also
+    # regain the capabilities cap_drop: ALL took away.
+    #
+    # read_only pins the container rootfs immutable — the binary only ever
+    # writes to /etc/yggdrasil (a named volume, still writable) and its state
+    # temp files are created in that same directory, so nothing legitimate
+    # needs a writable rootfs. tmpfs /tmp is provided anyway so any incidental
+    # temp use degrades to memory rather than failing. (Reasoned from the code
+    # paths, not live-verified on a Linux host in this pass — if the app ever
+    # fails to start with a read-only filesystem error, that is the knob.)
     security_opt:
       - systempaths=unconfined
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     depends_on:
       - yggdrasil
     restart: unless-stopped

@@ -13,9 +13,25 @@ func netError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 }
 
-// handleNetworkStatus returns membership status plus live firewall state. Open.
+// handleNetworkStatus returns membership status plus live firewall state.
+//
+// Reachable by anyone (the UI needs it before the node belongs to a network, so
+// it can't be admin-gated), but the *membership detail* is gated on the same
+// condition as GET /api/network/roster: loopback, or a caller whose mesh source
+// address is already a roster member. Without that, this endpoint handed the
+// full device inventory of a "private" network — every member's name,
+// ygg_address and node_key — to any anonymous caller on the public mesh, which
+// silently defeated the roster endpoint's gate.
 func (s *Server) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
-	status := network.PublicStatus(network.LoadState(s.cfg.NetworkStateFile))
+	state := network.LoadState(s.cfg.NetworkStateFile)
+	status := network.PublicStatus(state)
+	if !isLoopback(remoteIP(r)) && !isMemberAddress(state, remoteIP(r)) {
+		// Leave the non-sensitive shape intact (role/member_count/enforcement/
+		// fingerprint) so the UI and join flow still work for a stranger.
+		delete(status, "members")
+		delete(status, "pending")
+		delete(status, "owner_address")
+	}
 	status["firewall"] = firewall.Status()
 	writeJSON(w, http.StatusOK, status)
 }

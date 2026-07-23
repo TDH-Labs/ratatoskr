@@ -42,10 +42,14 @@ func New(cfg config.Config) *Server {
 	if cfg.RateLimitRPS > 0 {
 		rl = newRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
 	}
+	// csrf sits inside cors so preflight OPTIONS is still answered by the CORS
+	// layer, but outside the mux so every state-changing route — including the
+	// loopback-only trust-anchor endpoints — is covered.
 	s.handler = securityHeadersMiddleware(
 		corsMiddleware(cfg.CORSOrigins,
-			rateLimitMiddleware(rl,
-				bodyLimitMiddleware(cfg.MaxBodyBytes, s.mux))))
+			csrfMiddleware(
+				rateLimitMiddleware(rl,
+					bodyLimitMiddleware(cfg.MaxBodyBytes, s.mux)))))
 	return s
 }
 

@@ -95,7 +95,8 @@ func TestContractParity(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			srv := contractServer(t, "")
 			req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
-			req.RemoteAddr = "127.0.0.1:5555" // loopback: passes localOnly/requireAdmin
+			req.Header.Set("Content-Type", "application/json") // required by csrfMiddleware
+			req.RemoteAddr = "127.0.0.1:5555"                  // loopback: passes localOnly/requireAdmin
 			rec := httptest.NewRecorder()
 			srv.ServeHTTP(rec, req)
 
@@ -129,6 +130,7 @@ func TestContractBootstrap(t *testing.T) {
 
 	srv := contractServer(t, feed.URL)
 	req := httptest.NewRequest("POST", "/api/bootstrap", nil)
+	req.Header.Set("Content-Type", "application/json") // required by csrfMiddleware
 	req.RemoteAddr = "127.0.0.1:5555"
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
@@ -168,6 +170,7 @@ func TestContractGuards(t *testing.T) {
 	for _, g := range guarded {
 		// non-mesh LAN caller -> 403
 		req := httptest.NewRequest(g.method, g.path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json") // required by csrfMiddleware
 		req.RemoteAddr = "192.168.1.50:5555"
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
