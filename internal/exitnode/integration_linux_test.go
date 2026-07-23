@@ -3,6 +3,9 @@
 package exitnode
 
 import (
+	"net"
+
+	"github.com/google/nftables/expr"
 	"path/filepath"
 	"testing"
 
@@ -119,4 +122,91 @@ func TestLiveClientRouteRejectsNonMeshGateway(t *testing.T) {
 	if _, err := UseExitNode(path, "2001:db8::1", "300::/64"); err == nil {
 		t.Error("UseExitNode with a non-mesh gateway should be rejected")
 	}
+}
+
+// TestLiveForwardChainHasTerminalDrop proves the member-scoping drop actually
+// reaches the kernel. Before it existed, the forward chain only ever appended
+// accepts and defaulted to accept, so a non-member's transit traffic was still
+// forwarded and "scoped_to_members" overstated what was enforced. A rule set
+// that builds fine in Go but is rejected/mistranslated by nftables would look
+// identical from the pure unit tests — only a live Flush proves it.
+func TestLiveForwardChainHasTerminalDrop(t *testing.T) {
+	setupDummyYgg0(t)
+	path := filepath.Join(t.TempDir(), "commander-state.json")
+	t.Cleanup(func() { _, _ = Disable(path) })
+
+	if _, err := Enable(path, []string{"200::5"}); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+
+	c, err := nftables.New()
+	if err != nil {
+		t.Fatalf("nftables.New: %v", err)
+	}
+	table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: exitTable}
+	rules, err := c.GetRules(table, &nftables.Chain{Table: table, Name: "forward"})
+	if err != nil {
+		t.Fatalf("GetRules(forward): %v", err)
+	}
+	if len(rules) == 0 {
+		t.Fatal("forward chain has no rules after Enable")
+	}
+	drops := 0
+	for _, r := range rules {
+		for _, e := range r.Exprs {
+			if v, ok := e.(*expr.Verdict); ok && v.Kind == expr.VerdictDrop {
+				drops++
+			}
+		}
+	}
+	if drops == 0 {
+		t.Error("forward chain has no drop rule — member scoping is advisory, not enforced")
+	}
+}
+
+// TestLiveClearExitNodePreservesForeignRoute is the regression test for the
+// route-teardown fix. platformDelClientRoute used to match on destination
+// ALONE, so clearing a client-exit removed whatever route currently owned that
+// destination — including a pre-existing host route this app never installed
+// (for ::/0, the box's real default route, with no way to put it back).
+//
+// Here a "foreign" route for the same destination but a DIFFERENT gateway is
+// installed directly via netlink; ClearExitNode must leave it alone.
+func TestLiveClearExitNodePreservesForeignRoute(t *testing.T) {
+	setupDummyYgg0(t)
+	link, err := netlink.LinkByName("ygg0")
+	if err != nil {
+		t.Fatalf("LinkByName: %v", err)
+	}
+	_, dst, err := net.ParseCIDR("300::/64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := &netlink.Route{LinkIndex: link.Attrs().Index, Dst: dst, Gw: net.ParseIP("200::7")}
+	if err := netlink.RouteAdd(foreign); err != nil {
+		t.Fatalf("install foreign route: %v", err)
+	}
+	t.Cleanup(func() { _ = netlink.RouteDel(foreign) })
+
+	// State claims we installed a client-exit for the same prefix via a
+	// different gateway (200::9) — exactly the collision the old delete hit.
+	path := filepath.Join(t.TempDir(), "commander-state.json")
+	WriteState(path, map[string]any{
+		"client_exit": map[string]any{"address": "200::9", "prefix": "300::/64"},
+	})
+
+	if _, err := ClearExitNode(path); err != nil {
+		t.Fatalf("ClearExitNode: %v", err)
+	}
+
+	routes, err := netlink.RouteList(link, netlink.FAMILY_V6)
+	if err != nil {
+		t.Fatalf("RouteList: %v", err)
+	}
+	for _, r := range routes {
+		if r.Dst != nil && r.Dst.String() == "300::/64" && r.Gw != nil && r.Gw.Equal(net.ParseIP("200::7")) {
+			return // survived — correct
+		}
+	}
+	t.Error("ClearExitNode deleted a route it did not install (matched on destination alone)")
 }
