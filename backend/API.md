@@ -37,7 +37,7 @@ endpoints return JSON.
 ```json
 {
   "address": "200:1234:5678:90ab:cdef:1234:5678:90ab",
-  "key": "a1b2c3d4e5f6...",
+  "key": "<node ed25519 public key, hex>",
   "subnet": "300:1234:5678:90ab::/64",
   "routing_entries": 3,
   "build_name": "yggdrasil",

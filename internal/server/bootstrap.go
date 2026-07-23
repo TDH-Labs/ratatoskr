@@ -1,9 +1,10 @@
 package server
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"math/rand"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -150,13 +151,31 @@ func regionPreferred(country string) bool {
 }
 
 // sample returns up to n random distinct elements of xs (Python random.sample).
+//
+// Uses crypto/rand rather than math/rand: this picks which public peers the
+// node connects to, and a predictable choice is a (weak, but free to remove)
+// lever for an adversary trying to get a node onto peers they control. A
+// Fisher-Yates shuffle over a crypto/rand source is the same cost here.
 func sample(xs []string, n int) []string {
 	if n > len(xs) {
 		n = len(xs)
 	}
-	idx := rand.Perm(len(xs))[:n]
+	perm := make([]int, len(xs))
+	for i := range perm {
+		perm[i] = i
+	}
+	for i := len(perm) - 1; i > 0; i-- {
+		jBig, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			// crypto/rand failing is not survivable-but-ignorable here; fall
+			// back to the unshuffled order rather than a predictable PRNG.
+			break
+		}
+		j := int(jBig.Int64())
+		perm[i], perm[j] = perm[j], perm[i]
+	}
 	out := make([]string, n)
-	for i, j := range idx {
+	for i, j := range perm[:n] {
 		out[i] = xs[j]
 	}
 	return out
