@@ -48,4 +48,37 @@ COPY --from=go-builder /out/ratatoskrd /usr/local/bin/ratatoskrd
 COPY --from=frontend-builder /build/frontend/out ./frontend/out
 ENV FRONTEND_BUILD_DIR=/app/frontend/out
 EXPOSE 8080
+EXPOSE 8081
+
+# semgrep's missing-user-entrypoint fires here. Running non-root was
+# investigated properly rather than waved off, and the conclusion is that it
+# buys nothing in THIS architecture while costing real hardening. Measured, not
+# assumed:
+#
+#  - Docker's cap_add does not survive the drop to a non-root UID. A process at
+#    UID 65532 with --cap-add NET_ADMIN,NET_RAW reports CapPrm/CapEff = 0, vs.
+#    0x3000 as root. A bare USER line would therefore break every nftables /
+#    netlink / ICMPv6 call in the app, silently, at runtime.
+#  - That IS fixable: `setcap cap_net_admin,cap_net_raw=eip` on the binary in a
+#    builder stage survives COPY --from (verified: the xattr is preserved), and
+#    a non-root process then gets CapEff = 0x3000 back.
+#  - But the app must also READ AND WRITE /etc/yggdrasil/yggdrasil.conf, which
+#    the node container creates 0600 root:root because it holds the node's
+#    PrivateKey. Non-root means making that file group-readable — weakening the
+#    exact protection on the most sensitive file we have, to enable this.
+#
+# Net effect on an attacker with code execution in this container: today they
+# are UID 0 with NET_ADMIN in the host network namespace and can read the
+# PrivateKey. Non-root they are UID 65532 with NET_ADMIN in the host network
+# namespace and can read the PrivateKey (because we just made it group
+# readable). Identical on both things that matter; the only delta is writes to
+# root-owned paths inside a rootfs that is already read_only. That is not a
+# trade worth a weaker key file plus setcap plumbing that breaks confusingly the
+# first time someone refactors this file.
+#
+# What actually reduces blast radius here is the compose hardening (cap_drop
+# ALL + exactly two adds, no-new-privileges, read_only, tmpfs) and the fact
+# that the app can no longer be driven by an unauthenticated caller.
+# Re-evaluate if the admin socket and config ever move off root ownership.
+# nosemgrep: dockerfile.security.missing-user-entrypoint.missing-user-entrypoint
 ENTRYPOINT ["/usr/local/bin/ratatoskrd"]

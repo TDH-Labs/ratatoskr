@@ -17,4 +17,12 @@ FROM ghcr.io/yggdrasil-network/yggdrasil-go@sha256:4336038d411245817006f5d1007f6
 COPY entrypoint.sh /commander-entrypoint.sh
 RUN chmod +x /commander-entrypoint.sh
 
+# semgrep's missing-user-entrypoint fires here too, and the answer is the same
+# as in the root Dockerfile (see the long note there for the measurements).
+# This container has an even shorter path to "must be root": it creates the
+# ygg0 TUN device and generates /etc/yggdrasil/yggdrasil.conf containing the
+# node PrivateKey at 0600. Dropping to a non-root UID loses the capabilities
+# Docker granted (measured: CapEff 0 at UID 65532) and would require the key
+# file to be group-readable by the other container's user.
+# nosemgrep: dockerfile.security.missing-user-entrypoint.missing-user-entrypoint
 ENTRYPOINT ["/commander-entrypoint.sh"]
