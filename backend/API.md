@@ -9,6 +9,62 @@ endpoints return JSON.
 
 ---
 
+## Request requirements
+
+### `Content-Type: application/json` is required on every write
+
+**Breaking change.** Any request with a state-changing method (`POST`, `PUT`,
+`DELETE`) must send `Content-Type: application/json`. Anything else — including
+sending no content type at all — is rejected with **415 Unsupported Media
+Type**, before the handler runs:
+
+```json
+{ "error": "Content-Type must be \"application/json\"" }
+```
+
+This is not pedantry, it is the control that closes a real CSRF hole. Loopback
+callers are trusted with no token (see below), and a browser is a confused
+deputy on loopback: any page the operator visits can issue a cross-origin
+request to `http://127.0.0.1:8080`. With a CORS-*safelisted* content type
+(`text/plain`, `application/x-www-form-urlencoded`, `multipart/form-data`) the
+browser sends it with **no preflight**, so the side effect lands even though
+CORS forbids reading the response — `POST /api/client-exit` would route the
+victim's traffic through an attacker's node. Requiring `application/json`
+forces a preflight, which the (same-origin by default) CORS layer refuses.
+
+Scripted clients must send the header:
+
+```bash
+curl -X POST http://localhost:8080/api/exit-node \
+  -H 'Content-Type: application/json' \
+  -d '{"enabled": true}'
+```
+
+Reads (`GET`/`HEAD`) are unaffected.
+
+### Cross-site writes are refused
+
+A state-changing request carrying `Sec-Fetch-Site: cross-site` or `same-site`
+and **no** bearer token is rejected with **403**. Requests that carry an
+`Authorization: Bearer` token are exempt — a bearer token is a non-ambient
+credential a cross-site attacker can neither read nor forge — so the opt-in
+cross-origin remote-control flow (`RATATOSKR_CORS_ORIGINS=*`) still works.
+
+### Who may call what
+
+| Guard | Who passes | Applies to |
+|---|---|---|
+| open | anyone who can reach the port | `GET /api/status`, `GET /api/network` (non-sensitive fields only), `POST /api/network/join-request` |
+| membership | loopback, or a mesh source address already in the roster | `GET /api/network/roster`, the member detail in `GET /api/network` |
+| `requireAdmin` | loopback, **or** a Yggdrasil (`0200::/7`) source address presenting a bearer token bound to that address | everything else — peers, bootstrap, exit-node, client-exit, devices, `GET /api/self`, `GET /api/invite`, all `/api/network/*` mutations |
+| `localOnly` | loopback only | network key export/import, remote-admin device enrollment/revocation |
+
+`GET /api/self` and `GET /api/invite` are **admin-gated** — they disclose the
+node's public key/subnet/routing entries and its real public underlay IP
+respectively, which no anonymous mesh caller should be handed.
+
+---
+
 ## Endpoints
 
 ### 1. Health Check
@@ -27,6 +83,11 @@ endpoints return JSON.
 ```
 
 `socket_responsive` is `true` only if a `getSelf` admin call actually succeeds.
+
+`socket_path` is returned **only to loopback callers** — it describes the host
+filesystem layout, which an anonymous caller on the mesh has no business
+learning. Every other field is returned to everyone; this endpoint stays open
+as a health check.
 
 ---
 
