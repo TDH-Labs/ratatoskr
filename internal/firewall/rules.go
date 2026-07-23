@@ -52,6 +52,30 @@ type RuleSet struct {
 // then a terminal drop. The caller is responsible for including this node's own
 // address in members so it never locks itself out (see reapplyEnforcement);
 // empty/duplicate addresses are dropped defensively.
+//
+// DELIBERATE: RuleCommanderPort matches the port with NO source restriction, so
+// the management port stays reachable from the whole mesh even under
+// enforcement. Two pen-test passes have flagged this; it is kept on purpose,
+// because scoping it to members would break the thing membership is *for*:
+// a device that has not joined yet is by definition not a member, and it has to
+// reach POST /api/network/join-request on the owner to ask. There is no way to
+// express "this HTTP path only" in an nftables source match.
+//
+// What compensates is app-layer, and is where any future work belongs:
+//   - every state-changing endpoint is behind requireAdmin (loopback, or a mesh
+//     address bound to a bearer token), so a non-member can't drive the node;
+//   - GET /api/network/roster is gated on roster membership, and GET
+//     /api/network withholds member detail from non-members;
+//   - GET /api/self and GET /api/invite are admin-gated (node key / public
+//     underlay IP);
+//   - join-request is bound to the caller's self-certifying source address and
+//     both capped and deduped per address.
+//
+// So the surface a non-member can actually reach on this port is: /api/status
+// (liveness only), the non-sensitive shape of /api/network, and join-request.
+// If that ever needs to shrink further, the move is to serve join-request on a
+// separate port that this rule scopes independently — not to narrow this rule
+// and silently break joining.
 func BuildRuleSet(ifname string, members []string, commanderPort int) RuleSet {
 	if ifname == "" {
 		ifname = DefaultIfName
