@@ -43,3 +43,10 @@ yggdrasil-socket/
 commander-*.json
 commander-*.log
 frontend/tsconfig.tsbuildinfo
+
+# Per-session agent scaffold (AGENTS.md is a symlink outside the repo).
+# These have been committed by accident before — keep them ignored.
+AGENTS.md
+plan.md
+research.md
+scratchpad.md
