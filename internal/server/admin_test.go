@@ -197,8 +197,10 @@ func TestJoinRequestMeshReachable(t *testing.T) {
 	srv := adminServer(t)
 	// No network exists yet → the handler returns 400, proving the loopback
 	// guard did NOT block it (would be 403).
+	// ygg_address must be the caller's own (self-certifying) source address —
+	// meshA is [200:2222::2]:5555.
 	code, _ := call(t, srv, http.MethodPost, "/api/network/join-request",
-		`{"name":"p","ygg_address":"200:2::2","node_key":"z"}`, meshA, "")
+		`{"name":"p","ygg_address":"200:2222::2","node_key":"z"}`, meshA, "")
 	if code != http.StatusBadRequest {
 		t.Fatalf("join-request over mesh: want 400, got %d", code)
 	}

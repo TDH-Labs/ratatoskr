@@ -2,6 +2,7 @@ package network
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -342,13 +343,16 @@ func TestAddJoinRequestCapped(t *testing.T) {
 	if _, err := CreateNetwork(path, "Owner", "200:aaaa::1", "ownerkey"); err != nil {
 		t.Fatal(err)
 	}
+	// A distinct address per request: dedup is on ygg_address as well as
+	// node_key (one mesh identity holds one slot), so filling the cap takes
+	// that many distinct identities — which is the point of the address bind.
 	for i := 0; i < maxPendingRequests; i++ {
 		nodeKey := "pending-" + string(rune('a'+i%26)) + string(rune('0'+i/26))
-		if _, err := AddJoinRequest(path, "dev", "200::2", nodeKey); err != nil {
+		if _, err := AddJoinRequest(path, "dev", fmt.Sprintf("200::%d", i+2), nodeKey); err != nil {
 			t.Fatalf("AddJoinRequest(%d): %v", i, err)
 		}
 	}
-	if _, err := AddJoinRequest(path, "dev", "200::2", "one-too-many"); err == nil {
+	if _, err := AddJoinRequest(path, "dev", "200::ffff", "one-too-many"); err == nil {
 		t.Error("AddJoinRequest past the cap should be refused")
 	}
 	state := LoadState(path)

@@ -44,10 +44,22 @@ func Read(path string) (map[string]any, error) {
 // a reader never sees a half-written file. HTML escaping is disabled so peer
 // URIs and keys are written verbatim, matching Python's json.dump output.
 //
-// Write does not itself take mu — callers that need read-modify-write
-// atomicity across the whole sequence (not just this call) must hold it
-// themselves; see PersistPeer and Update.
+// Write takes mu for the duration of the write. It previously did not, and
+// documented that callers "must hold it themselves" — which no caller outside
+// this package can do, since mu is unexported. That left an exported entry
+// point able to clobber a concurrent Update/PersistPeer on the file holding
+// PrivateKey, with no way to synchronize. Callers already holding mu use the
+// unlocked write() below.
+//
+// Note this makes Write atomic *as a write*, not as a read-modify-write: if you
+// need to load, mutate and store as one unit, use Update.
 func Write(path string, cfg map[string]any) error {
+	mu.Lock()
+	defer mu.Unlock()
+	return write(path, cfg)
+}
+
+func write(path string, cfg map[string]any) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -99,7 +111,7 @@ func Update(path string, fn func(cfg map[string]any) error) error {
 	if err := fn(cfg); err != nil {
 		return err
 	}
-	return Write(path, cfg)
+	return write(path, cfg) // already holding mu
 }
 
 // PersistPeer adds or removes a peer URI in the on-disk config so it survives a
@@ -132,7 +144,7 @@ func PersistPeer(path, uri string, add bool) bool {
 	}
 
 	cfg["Peers"] = peers
-	return Write(path, cfg) == nil
+	return write(path, cfg) == nil // already holding mu
 }
 
 // toStringSlice coerces a config "Peers" value (decoded from JSON as []any, or

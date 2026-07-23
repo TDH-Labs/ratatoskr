@@ -20,7 +20,7 @@ func TestSecurityHeadersOnAPIAndStatic(t *testing.T) {
 		srv.ServeHTTP(rec, req)
 
 		want := map[string]string{
-			"Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+			"Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
 			"X-Frame-Options":         "DENY",
 			"X-Content-Type-Options":  "nosniff",
 			"Referrer-Policy":         "no-referrer",

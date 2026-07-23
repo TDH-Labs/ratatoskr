@@ -54,8 +54,12 @@ func New(cfg config.Config) *Server {
 }
 
 func (s *Server) routes() {
+	// /api/status stays open as a health check (it discloses only liveness;
+	// socket_path is loopback-only, see status.go). /api/self is gated: it
+	// returns this node's full public key, subnet and routing entries, which is
+	// topology intelligence an anonymous mesh caller shouldn't be handed.
 	s.mux.HandleFunc("/api/status", s.handleStatus)
-	s.mux.HandleFunc("/api/self", s.handleSelf)
+	s.mux.HandleFunc("/api/self", s.requireAdmin(s.handleSelf))
 
 	// Peer/bootstrap management: all mesh-topology-affecting, admin-gated.
 	s.mux.HandleFunc("GET /api/peers", s.requireAdmin(s.handlePeers))
@@ -89,7 +93,10 @@ func (s *Server) routes() {
 
 	// Peering invite: unauthenticated by design (this is the QR/link a new
 	// device scans to learn how to peer in, before it has any credential).
-	s.mux.HandleFunc("GET /api/invite", s.handleInvite)
+	// Generating an invite is an owner action, and the payload discloses this
+	// node's real public underlay IP (and triggers an outbound lookup to get
+	// it), so it must not be readable by any anonymous mesh caller.
+	s.mux.HandleFunc("GET /api/invite", s.requireAdmin(s.handleInvite))
 
 	// Exit-node gateway, device book, client-exit routing: all admin-gated —
 	// each mutates routing/forwarding state or discloses topology.

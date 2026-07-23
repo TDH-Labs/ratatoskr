@@ -28,7 +28,7 @@ func (s *Server) handleAddPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.ygg.Send("addPeer", map[string]any{"uri": uri}); err != nil {
-		writeYggError(w, err)
+		writeYggError(w, r, err)
 		return
 	}
 	persisted := yggconf.PersistPeer(s.cfg.YggdrasilConfig, uri, true)
@@ -44,7 +44,7 @@ func (s *Server) handleRemovePeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.ygg.Send("removePeer", map[string]any{"uri": uri}); err != nil {
-		writeYggError(w, err)
+		writeYggError(w, r, err)
 		return
 	}
 	persisted := yggconf.PersistPeer(s.cfg.YggdrasilConfig, uri, false)
@@ -58,7 +58,7 @@ func (s *Server) handleRemovePeer(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
 	result, err := s.ygg.Send("getPeers", nil)
 	if err != nil {
-		writeYggError(w, err)
+		writeYggError(w, r, err)
 		return
 	}
 

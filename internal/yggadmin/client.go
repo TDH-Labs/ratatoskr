@@ -23,6 +23,11 @@ import (
 
 const dialTimeout = 3 * time.Second
 
+// maxAdminResponseBytes caps a single admin-socket reply. getPeers on a very
+// well-connected node is the largest realistic response and is orders of
+// magnitude under this.
+const maxAdminResponseBytes = 8 << 20 // 8 MiB
+
 // ConnError indicates a failure to reach or talk to the Yggdrasil admin socket
 // — the socket is missing, the dial is refused, an I/O timeout occurs, or the
 // reply is empty. The HTTP layer maps these to 503 Service Unavailable,
@@ -64,8 +69,12 @@ func (c *Client) Send(request string, arguments map[string]any) (map[string]any,
 		return nil, &ConnError{fmt.Errorf("write request: %w", err)}
 	}
 
+	// Bound the reply. The admin socket is inside the trust boundary, but a
+	// misbehaving or compromised yggdrasil process could otherwise stream an
+	// unbounded document straight into memory — the decoder reads until the
+	// JSON value is complete, with no ceiling of its own.
 	var resp adminResponse
-	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(conn, maxAdminResponseBytes)).Decode(&resp); err != nil {
 		// A timeout, broken connection, or empty reply is a connectivity
 		// failure (503, Python's ConnectionError); a non-empty but unparseable
 		// reply is a protocol error (502, Python's ValueError).

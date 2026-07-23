@@ -1,6 +1,7 @@
 package network
 
 import (
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -21,7 +22,9 @@ func TestConcurrentApproveRace(t *testing.T) {
 	const n = 20
 	for i := 0; i < n; i++ {
 		nodeKey := "pending-" + string(rune('a'+i))
-		if _, err := AddJoinRequest(path, "dev", "200::2", nodeKey); err != nil {
+		// One address per device: AddJoinRequest dedups on ygg_address as well
+		// as node_key, so reusing one address would collapse all n into one.
+		if _, err := AddJoinRequest(path, "dev", fmt.Sprintf("200::%d", i+2), nodeKey); err != nil {
 			t.Fatalf("AddJoinRequest(%d): %v", i, err)
 		}
 	}
@@ -67,7 +70,9 @@ func TestSetEnforcementPrivateModeDoNotRaceApprove(t *testing.T) {
 	const n = 20
 	for i := 0; i < n; i++ {
 		nodeKey := "pending-" + string(rune('a'+i))
-		if _, err := AddJoinRequest(path, "dev", "200::2", nodeKey); err != nil {
+		// One address per device: AddJoinRequest dedups on ygg_address as well
+		// as node_key, so reusing one address would collapse all n into one.
+		if _, err := AddJoinRequest(path, "dev", fmt.Sprintf("200::%d", i+2), nodeKey); err != nil {
 			t.Fatalf("AddJoinRequest(%d): %v", i, err)
 		}
 	}

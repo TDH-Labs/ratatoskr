@@ -24,6 +24,15 @@ func isLoopback(ip string) bool {
 	return parsed != nil && parsed.IsLoopback()
 }
 
+// isLoopbackHost reports whether a URL hostname refers to this machine, by
+// literal address or by the reserved "localhost" name.
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	return isLoopback(host)
+}
+
 func bearerToken(r *http.Request) string {
 	auth := r.Header.Get("Authorization")
 	if strings.HasPrefix(auth, "Bearer ") {

@@ -23,13 +23,20 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		status = "disconnected"
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	body := map[string]any{
 		"status":            "ok",
 		"yggdrasil_socket":  status,
-		"socket_path":       s.cfg.YggdrasilSocket,
 		"socket_exists":     socketExists,
 		"socket_responsive": socketResponsive,
 		"backend_version":   s.cfg.BackendVersion,
-	})
+	}
+	// socket_path describes the host filesystem layout, which an anonymous
+	// caller on the mesh has no business learning. It stays for the local
+	// operator, where it's a genuinely useful troubleshooting field.
+	if isLoopback(remoteIP(r)) {
+		body["socket_path"] = s.cfg.YggdrasilSocket
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(body)
 }

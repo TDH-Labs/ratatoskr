@@ -19,6 +19,6 @@ func platformExitRulesPresent(ExitRuleSet) bool { return false }
 
 func platformAddClientRoute(prefix, address, ifname string) error { return ErrUnsupported }
 
-func platformDelClientRoute(prefix string) error { return ErrUnsupported }
+func platformDelClientRoute(prefix, address, ifname string) error { return ErrUnsupported }
 
 func platformClientRouteActive(prefix, address string) bool { return false }

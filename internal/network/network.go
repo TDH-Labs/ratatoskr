@@ -264,8 +264,13 @@ func AddJoinRequest(path, name, yggAddr, nodeKey string) (map[string]any, error)
 	pending := prunePending(toList(state["pending"]))
 	state["pending"] = pending
 
+	// Dedup on address as well as node_key: keyed on node_key alone, one mesh
+	// identity could occupy every slot in the pending list by rotating its
+	// claimed node_key. The HTTP layer binds ygg_address to the request's real
+	// (self-certifying) source address, so one address == one slot.
 	for _, p := range pending {
-		if mstr(asMap(p), "node_key") == nodeKey {
+		pm := asMap(p)
+		if mstr(pm, "node_key") == nodeKey || (yggAddr != "" && mstr(pm, "ygg_address") == yggAddr) {
 			SaveState(path, state)                          // persist the prune even on the dedup path
 			return map[string]any{"status": "pending"}, nil // already queued
 		}

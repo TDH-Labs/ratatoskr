@@ -21,7 +21,12 @@ import "net/http"
 func securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		// img-src adds data: because QR codes (peering invites, admin-device
+		// pairing) render as inline data: URIs — under a bare default-src
+		// 'self' the browser would refuse to load them, so the policy has to
+		// say so explicitly rather than silently breaking that UI.
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -66,7 +67,35 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) fetchPublicPeers() (map[string]any, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
+	// The peers returned here are fed straight into the live crypto core via
+	// addPeer and persisted, so this fetch is a trust boundary: whoever answers
+	// it chooses who this node peers with. PUBLIC_PEERS_URL is operator-settable
+	// and was not scheme-checked, so a plain http:// override (or an http
+	// redirect) silently downgraded that boundary to anything on the path.
+	// Require TLS; the response is still unsigned, which is a documented
+	// residual — see the note in README/ARCHITECTURE.
+	u, err := url.Parse(s.cfg.PublicPeersURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid public peers URL: %w", err)
+	}
+	// http is tolerated only for a loopback host (local mirror / test feed):
+	// nothing leaves the machine, so there is no path to man-in-the-middle.
+	if u.Scheme != "https" && !isLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("public peers URL must use https (got %q)", u.Scheme)
+	}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		// Don't let a redirect walk the fetch off TLS.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != "https" && !isLoopbackHost(req.URL.Hostname()) {
+				return fmt.Errorf("refusing redirect to non-https %q", req.URL.Scheme)
+			}
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			return nil
+		},
+	}
 	resp, err := client.Get(s.cfg.PublicPeersURL)
 	if err != nil {
 		return nil, err

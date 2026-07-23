@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/tdhlabs/ratatoskr/internal/devices"
 	"github.com/tdhlabs/ratatoskr/internal/firewall"
 	"github.com/tdhlabs/ratatoskr/internal/network"
 )
@@ -70,7 +71,38 @@ func (s *Server) handleNetworkJoinRequest(w http.ResponseWriter, r *http.Request
 	if name == "" {
 		name = "device"
 	}
-	res, err := network.AddJoinRequest(s.cfg.NetworkStateFile, name, body.Address, body.NodeKey)
+
+	// The claimed identity was taken entirely on trust, and ygg_address flows
+	// through Approve into MemberAddresses -> nftables rules. Two checks:
+	//
+	//  - the address must be a well-formed mesh address, so a malformed entry
+	//    can never reach the firewall builder; and
+	//  - for an on-mesh caller it must be *their own* source address. Yggdrasil
+	//    addresses are self-certifying and unspoofable over an established
+	//    connection, so this turns a self-asserted claim into an authenticated
+	//    one, and incidentally bounds the queue: one identity can hold one slot
+	//    (AddJoinRequest also dedups on address now), instead of filling all 50
+	//    by rotating node_key.
+	//
+	// Loopback is exempt: that's the operator enqueuing on the node itself.
+	if !devices.IsYggAddress(body.Address) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "ygg_address must be a valid Yggdrasil address (0200::/7)",
+		})
+		return
+	}
+	if src := remoteIP(r); !isLoopback(src) && devices.NormalizeAddress(body.Address) != devices.NormalizeAddress(src) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "ygg_address must match the address this request came from",
+		})
+		return
+	}
+	if len(body.NodeKey) == 0 || len(body.NodeKey) > 128 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_key is required"})
+		return
+	}
+
+	res, err := network.AddJoinRequest(s.cfg.NetworkStateFile, name, devices.NormalizeAddress(body.Address), body.NodeKey)
 	if err != nil {
 		netError(w, err)
 		return

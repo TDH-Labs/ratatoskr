@@ -11,7 +11,11 @@ FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb836
 WORKDIR /build
 COPY package.json package-lock.json ./
 COPY frontend/ ./frontend/
-RUN npm ci
+# --ignore-scripts: a Next.js build needs no dependency lifecycle scripts, and
+# without this every transitive dep's preinstall/install/postinstall runs
+# arbitrary code in the build container — the standard supply-chain foothold
+# for a compromised or typosquatted package.
+RUN npm ci --ignore-scripts
 RUN npm run build
 
 # ---- Stage 2: build the Go backend binary ----

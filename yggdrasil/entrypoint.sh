@@ -44,6 +44,13 @@ if [ ! -f "$CONF" ]; then
         -e 's#"IfName": *"[^"]*"#"IfName": "'"$IFNAME"'"#' \
         -e 's#"Listen": *\[ *\]#"Listen": ["tls://[::]:'"$PORT"'"]#' \
         "$CONF"
+    # Re-assert 0600 after sed -i. The umask 077 above only governs files
+    # created inside that subshell; `sed -i` rewrites $CONF afterwards and
+    # whether it preserves the original mode is implementation-dependent
+    # (GNU/BSD/busybox differ). This file holds the node's PrivateKey and lives
+    # on a volume shared with the other container, so the mode is not something
+    # to leave to sed.
+    chmod 600 "$CONF"
 fi
 
 echo "[commander] Starting Yggdrasil (admin socket: $SOCK)"
