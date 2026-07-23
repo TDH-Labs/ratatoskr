@@ -128,7 +128,7 @@ func exprsFor(r Rule) ([]expr.Any, error) {
 			&expr.Verdict{Kind: expr.VerdictAccept},
 		}, nil
 
-	case RuleCommanderPort:
+	case RuleJoinPort:
 		port := make([]byte, 2)
 		binary.BigEndian.PutUint16(port, uint16(r.Port))
 		return []expr.Any{

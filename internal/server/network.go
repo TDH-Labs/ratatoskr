@@ -166,5 +166,8 @@ func (s *Server) reapplyEnforcement(state map[string]any) error {
 			members = append(members, addr)
 		}
 	}
-	return firewall.Apply(members, s.commanderPort())
+	// The join port — NOT the management port. The firewall opens only the
+	// listener a non-member legitimately needs; members reach management
+	// through their own source-address accept.
+	return firewall.Apply(members, s.joinPort())
 }

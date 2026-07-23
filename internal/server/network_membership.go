@@ -75,9 +75,7 @@ func (s *Server) handleNetworkJoin(w http.ResponseWriter, r *http.Request) {
 
 	// Send the join request to the owner over the mesh.
 	payload, _ := json.Marshal(map[string]any{"name": name, "ygg_address": address, "node_key": key})
-	url := fmt.Sprintf("http://[%s]:%d/api/network/join-request", body.OwnerAddress, s.commanderPort())
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Post(url, "application/json", bytes.NewReader(payload))
+	resp, err := s.postJoinRequest(body.OwnerAddress, payload)
 	if err != nil || resp.StatusCode >= 400 {
 		warn := "owner returned an error"
 		if err != nil {
@@ -93,6 +91,37 @@ func (s *Server) handleNetworkJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Body.Close()
 	writeJSON(w, http.StatusOK, withStatus("requested", network.PublicStatus(network.LoadState(s.cfg.NetworkStateFile))))
+}
+
+// postJoinRequest delivers a join request to the owner, trying the dedicated
+// join listener first and falling back to the management port.
+//
+// The fallback is what makes this a rolling upgrade rather than a flag day: an
+// owner still running a build with no second listener only accepts join-request
+// on the management port, and — since that older build's firewall also still
+// opens the management port — that path keeps working until it's upgraded. Once
+// both ends are current, the join port is the one that survives enforcement.
+func (s *Server) postJoinRequest(ownerAddress string, payload []byte) (*http.Response, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	ports := []int{s.joinPort(), s.commanderPort()}
+
+	var lastErr error
+	for _, port := range ports {
+		url := fmt.Sprintf("http://[%s]:%d/api/network/join-request", ownerAddress, port)
+		resp, err := client.Post(url, "application/json", bytes.NewReader(payload))
+		if err != nil {
+			lastErr = err
+			continue // port closed / unreachable — try the next
+		}
+		// A 404 means we reached *a* listener that doesn't serve this route
+		// (e.g. some other service on the join port); keep looking.
+		if resp.StatusCode == http.StatusNotFound && port != ports[len(ports)-1] {
+			resp.Body.Close()
+			continue
+		}
+		return resp, nil
+	}
+	return nil, lastErr
 }
 
 // handleNetworkRoster serves the signed roster for members to sync. Gated on

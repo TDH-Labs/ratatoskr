@@ -50,6 +50,28 @@ and **no** bearer token is rejected with **403**. Requests that carry an
 credential a cross-site attacker can neither read nor forge — so the opt-in
 cross-origin remote-control flow (`RATATOSKR_CORS_ORIGINS=*`) still works.
 
+### Two listeners
+
+The backend binds **two** ports:
+
+| Port | Env | Serves |
+|---|---|---|
+| `8080` | `PORT` / `LISTEN_ADDR` | everything — the API and the static frontend |
+| `8081` | `JOIN_PORT` / `JOIN_LISTEN_ADDR` | **only** `POST /api/network/join-request` |
+
+This split exists so membership enforcement can actually protect the control
+plane. A device that hasn't joined yet is by definition not a member, but it
+still has to reach `join-request` to ask — and nftables cannot match an HTTP
+path, so while both lived on one port that port had to stay open to the entire
+mesh and enforcement protected nothing on it. Now the firewall opens the join
+port and leaves `8080` with no rule of its own: members reach it via their own
+source-address accept, and everyone else hits the terminal drop.
+
+`join-request` is *also* still routed on `8080`, for loopback callers and for
+joiners talking to an older node that has no second listener; a joining node
+tries the join port first and falls back. Under enforcement only the join port
+is reachable by a non-member.
+
 ### Who may call what
 
 | Guard | Who passes | Applies to |

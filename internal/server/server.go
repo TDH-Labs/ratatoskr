@@ -28,15 +28,22 @@ type Server struct {
 	ygg     *yggadmin.Client
 	mux     *http.ServeMux
 	handler http.Handler // mux wrapped with CORS middleware
+
+	// joinMux/joinHandler are the second, deliberately tiny listener: it
+	// serves ONLY POST /api/network/join-request. See joinRoutes.
+	joinMux     *http.ServeMux
+	joinHandler http.Handler
 }
 
 func New(cfg config.Config) *Server {
 	s := &Server{
-		cfg: cfg,
-		ygg: &yggadmin.Client{SocketPath: cfg.YggdrasilSocket},
-		mux: http.NewServeMux(),
+		cfg:     cfg,
+		ygg:     &yggadmin.Client{SocketPath: cfg.YggdrasilSocket},
+		mux:     http.NewServeMux(),
+		joinMux: http.NewServeMux(),
 	}
 	s.routes()
+	s.joinRoutes()
 
 	var rl *rateLimiter
 	if cfg.RateLimitRPS > 0 {
@@ -50,7 +57,33 @@ func New(cfg config.Config) *Server {
 			csrfMiddleware(
 				rateLimitMiddleware(rl,
 					bodyLimitMiddleware(cfg.MaxBodyBytes, s.mux)))))
+
+	// The join listener gets the identical middleware chain — it is the one
+	// surface reachable by a caller with no credential and no membership, so
+	// it needs the body cap, the rate limiter and the CSRF guard at least as
+	// much as the management port does. Its own rate limiter instance, so a
+	// flood of join attempts can't consume the management port's budget.
+	var joinRL *rateLimiter
+	if cfg.RateLimitRPS > 0 {
+		joinRL = newRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst)
+	}
+	s.joinHandler = securityHeadersMiddleware(
+		corsMiddleware(cfg.CORSOrigins,
+			csrfMiddleware(
+				rateLimitMiddleware(joinRL,
+					bodyLimitMiddleware(cfg.MaxBodyBytes, s.joinMux)))))
 	return s
+}
+
+// joinRoutes registers the ONLY route served on the join listener.
+//
+// Everything else stays on the management listener, which the membership
+// firewall no longer opens — so under enforcement a non-member can reach this
+// one endpoint and nothing else. join-request is also still registered on the
+// management mux (see routes) so that loopback callers, and joiners talking to
+// an older node that has no second listener, keep working.
+func (s *Server) joinRoutes() {
+	s.joinMux.HandleFunc("POST /api/network/join-request", s.handleNetworkJoinRequest)
 }
 
 func (s *Server) routes() {
@@ -118,11 +151,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
 }
 
+// JoinHandler exposes the join-request listener's handler, so a test can assert
+// exactly what that mesh-reachable surface serves without binding a port.
+func (s *Server) JoinHandler() http.Handler { return s.joinHandler }
+
 func (s *Server) ListenAndServe() error {
 	log.Printf("ratatoskrd listening on %s", s.cfg.ListenAddr)
 	srv := &http.Server{
 		Addr:              s.cfg.ListenAddr,
 		Handler:           s,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+	}
+	return srv.ListenAndServe()
+}
+
+// ListenAndServeJoin serves the join-request-only listener. Same timeouts as
+// the management listener; it is mesh-reachable and unauthenticated, so the
+// slowloris bounds matter here at least as much.
+func (s *Server) ListenAndServeJoin() error {
+	log.Printf("ratatoskrd join listener on %s (join-request only)", s.cfg.JoinListenAddr)
+	srv := &http.Server{
+		Addr:              s.cfg.JoinListenAddr,
+		Handler:           s.joinHandler,
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,

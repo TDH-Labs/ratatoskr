@@ -103,6 +103,11 @@ services:
       - YGGDRASIL_IFNAME=ygg0
       - PEER_LISTEN_PORT=9001
       - PORT=8080
+      # The join-request listener. Split off the management port so the
+      # membership firewall can open THIS port to the mesh (an unjoined device
+      # has to be able to ask) while leaving 8080 scoped to members only.
+      # Both containers use host networking, so this binds the host directly.
+      - JOIN_PORT=8081
       # Set this to your node's publicly reachable IP/hostname for working
       # peering invites. Leave unset to auto-detect at runtime.
       # - PUBLIC_ADDRESS=

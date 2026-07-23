@@ -24,18 +24,18 @@ const (
 type RuleKind int
 
 const (
-	RuleEstablished   RuleKind = iota // RELATED,ESTABLISHED -> accept
-	RuleICMPv6                        // ipv6-icmp -> accept
-	RuleCommanderPort                 // tcp dport <port> -> accept
-	RuleAllowSource                   // ip6 saddr <addr> -> accept
-	RuleDrop                          // default -> drop
+	RuleEstablished RuleKind = iota // RELATED,ESTABLISHED -> accept
+	RuleICMPv6                      // ipv6-icmp -> accept
+	RuleJoinPort                    // tcp dport <join port> -> accept (open to non-members)
+	RuleAllowSource                 // ip6 saddr <addr> -> accept
+	RuleDrop                        // default -> drop
 )
 
 // Rule is one entry of the membership chain.
 type Rule struct {
 	Kind RuleKind
 	Addr string // set for RuleAllowSource
-	Port int    // set for RuleCommanderPort
+	Port int    // set for RuleJoinPort
 }
 
 // RuleSet is the complete intended state of the membership filter.
@@ -46,44 +46,32 @@ type RuleSet struct {
 	Rules   []Rule
 }
 
-// BuildRuleSet computes the membership chain for the given members and
-// coordination port, in the same order the Python backend builds it: return
-// traffic, ICMPv6, the Commander port, one accept per member source address,
-// then a terminal drop. The caller is responsible for including this node's own
-// address in members so it never locks itself out (see reapplyEnforcement);
-// empty/duplicate addresses are dropped defensively.
+// BuildRuleSet computes the membership chain for the given members and the
+// join-request port: return traffic, ICMPv6, the join port, one accept per
+// member source address, then a terminal drop. The caller is responsible for
+// including this node's own address in members so it never locks itself out
+// (see reapplyEnforcement); empty/duplicate addresses are dropped defensively.
 //
-// DELIBERATE: RuleCommanderPort matches the port with NO source restriction, so
-// the management port stays reachable from the whole mesh even under
-// enforcement. Two pen-test passes have flagged this; it is kept on purpose,
-// because scoping it to members would break the thing membership is *for*:
-// a device that has not joined yet is by definition not a member, and it has to
-// reach POST /api/network/join-request on the owner to ask. There is no way to
-// express "this HTTP path only" in an nftables source match.
+// The port rule opens the JOIN-REQUEST listener, not the management listener.
+// That is the whole point: two pen-test passes flagged that the management port
+// was accepted from any mesh source, so enforcement protected nothing on it —
+// a revoked device could still reach the control plane. It couldn't simply be
+// scoped to members, because a device that hasn't joined yet is by definition
+// not a member and still has to ask; nftables cannot match an HTTP path.
 //
-// What compensates is app-layer, and is where any future work belongs:
-//   - every state-changing endpoint is behind requireAdmin (loopback, or a mesh
-//     address bound to a bearer token), so a non-member can't drive the node;
-//   - GET /api/network/roster is gated on roster membership, and GET
-//     /api/network withholds member detail from non-members;
-//   - GET /api/self and GET /api/invite are admin-gated (node key / public
-//     underlay IP);
-//   - join-request is bound to the caller's self-certifying source address and
-//     both capped and deduped per address.
-//
-// So the surface a non-member can actually reach on this port is: /api/status
-// (liveness only), the non-sensitive shape of /api/network, and join-request.
-// If that ever needs to shrink further, the move is to serve join-request on a
-// separate port that this rule scopes independently — not to narrow this rule
-// and silently break joining.
-func BuildRuleSet(ifname string, members []string, commanderPort int) RuleSet {
+// Splitting join-request onto its own listener (config.joinListenAddr) resolves
+// that: the one endpoint a stranger legitimately needs gets an open rule here,
+// and the management port gets NO rule of its own — members reach it through
+// their own RuleAllowSource accept, which admits all traffic from that address,
+// and everyone else falls through to the terminal drop.
+func BuildRuleSet(ifname string, members []string, joinPort int) RuleSet {
 	if ifname == "" {
 		ifname = DefaultIfName
 	}
 	rules := []Rule{
 		{Kind: RuleEstablished},
 		{Kind: RuleICMPv6},
-		{Kind: RuleCommanderPort, Port: commanderPort},
+		{Kind: RuleJoinPort, Port: joinPort},
 	}
 	seen := map[string]bool{}
 	uniq := []string{}
@@ -96,7 +84,7 @@ func BuildRuleSet(ifname string, members []string, commanderPort int) RuleSet {
 		rules = append(rules, Rule{Kind: RuleAllowSource, Addr: a})
 	}
 	rules = append(rules, Rule{Kind: RuleDrop})
-	return RuleSet{IfName: ifname, Port: commanderPort, Members: uniq, Rules: rules}
+	return RuleSet{IfName: ifname, Port: joinPort, Members: uniq, Rules: rules}
 }
 
 // Allows reports whether the rule set has an accept rule for the given source
