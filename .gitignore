@@ -42,3 +42,4 @@ yggdrasil-socket/
 # committed. .dockerignore already excludes them from the build context.
 commander-*.json
 commander-*.log
+frontend/tsconfig.tsbuildinfo

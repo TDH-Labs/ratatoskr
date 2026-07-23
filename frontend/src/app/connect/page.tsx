@@ -22,7 +22,7 @@ function parsePairingPayload(text: string): PairingPayload | null {
     const obj = JSON.parse(text);
     if (typeof obj?.token === 'string') {
       const base_url = typeof obj.base_url === 'string' ? obj.base_url : '';
-      if (base_url && !isHttpUrl(base_url)) return null;
+      if (base_url && !isAcceptablePairingTarget(base_url)) return null;
       return { base_url, token: obj.token };
     }
   } catch {
@@ -32,10 +32,45 @@ function parsePairingPayload(text: string): PairingPayload | null {
   return null;
 }
 
-function isHttpUrl(value: string): boolean {
+/** True for a Yggdrasil mesh address literal (0200::/7 — first 16-bit group in
+ * 0x0200..0x03ff). URL.hostname strips the brackets from an IPv6 literal. */
+function isMeshHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (!h.includes(':')) return false;
+  const first = h.split(':')[0];
+  if (!first) return false; // "::1" and friends
+  const group = parseInt(first, 16);
+  return !Number.isNaN(group) && group >= 0x0200 && group <= 0x03ff;
+}
+
+/** True for an address that can't leave the local network. */
+function isLocalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
+  if (/^10\./.test(h) || /^192\.168\./.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  return /^(fe80|fc|fd)/.test(h); // link-local / unique-local IPv6
+}
+
+/** Whether a pairing payload's base_url is somewhere we're willing to send an
+ * admin bearer token.
+ *
+ * Scheme validation alone (the previous isHttpUrl) blocked javascript:/data:/
+ * file: smuggling but still accepted `http://evil.example` — so a crafted QR
+ * could point the dashboard at an attacker's host and the very next request
+ * would ship the token there in cleartext, while the user believed they were
+ * administering their own node.
+ *
+ * https is fine anywhere. Cleartext http is allowed only where it cannot be
+ * read off the wire by a stranger: a mesh address (Yggdrasil encrypts at L3,
+ * and this is the normal pairing target) or a loopback/private-LAN address
+ * (the documented same-LAN flow). Cleartext to a public host is refused. */
+function isAcceptablePairingTarget(value: string): boolean {
   try {
     const u = new URL(value);
-    return u.protocol === 'http:' || u.protocol === 'https:';
+    if (u.protocol === 'https:') return true;
+    if (u.protocol !== 'http:') return false;
+    return isMeshHost(u.hostname) || isLocalHost(u.hostname);
   } catch {
     return false;
   }
@@ -74,9 +109,12 @@ export default function ConnectPage() {
   };
 
   const handleConnect = async () => {
-    if (baseUrl && !isHttpUrl(baseUrl)) {
+    if (baseUrl && !isAcceptablePairingTarget(baseUrl)) {
       setStatus('error');
-      setError('Node URL must be a valid http:// or https:// address');
+      setError(
+        'Node URL must be https://, or http:// to a mesh (200::/7) or local address — ' +
+          'an admin token must never be sent in cleartext to a public host'
+      );
       return;
     }
     setStatus('testing');
