@@ -12,9 +12,12 @@ import (
 const maxPeerURILen = 512
 
 // yggdrasilPeerSchemes are the transport schemes Yggdrasil's peering accepts.
+// "unix" is deliberately excluded: Yggdrasil peering is inherently
+// over-the-wire, and a unix-socket peer target would let a caller point this
+// node's peering at an arbitrary local socket path.
 var yggdrasilPeerSchemes = map[string]bool{
 	"tcp": true, "tls": true, "quic": true,
-	"ws": true, "wss": true, "sctp": true, "unix": true,
+	"ws": true, "wss": true, "sctp": true,
 }
 
 // validatePeerURI is a defense-in-depth check on a peer URI before it's sent
@@ -42,12 +45,6 @@ func validatePeerURI(uri string) error {
 	}
 	if !yggdrasilPeerSchemes[u.Scheme] {
 		return fmt.Errorf("unsupported peer scheme %q", u.Scheme)
-	}
-	if u.Scheme == "unix" {
-		if u.Path == "" && u.Opaque == "" {
-			return fmt.Errorf("unix peer uri missing socket path")
-		}
-		return nil
 	}
 	if u.Host == "" {
 		return fmt.Errorf("uri missing host")

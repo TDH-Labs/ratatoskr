@@ -182,11 +182,21 @@ network but never mint new admins. See `backend/API.md` §12.
 Membership only matters if it restricts access. Yggdrasil is a *public* global
 mesh, so two complementary mechanisms make a network private:
 
-- **Enforcement firewall** (`firewall.py`, immediate, restart-independent): a
-  default-deny chain on `ygg0` that accepts only member addresses, plus
-  established/return traffic, ICMPv6, and the Ratatoskr port (so join/sync keep
-  working). Rebuilt on every roster change; the owner's own address is always
-  included to prevent self-lockout.
+- **Enforcement firewall** (`internal/firewall`, immediate, restart-independent):
+  a default-deny chain on `ygg0` that accepts only member addresses, plus
+  established/return traffic, ICMPv6, and the **join-request port** — not the
+  management port. Rebuilt on every roster change; the owner's own address is
+  always included to prevent self-lockout.
+
+  The port split is what makes this enforcement rather than theatre. The chain
+  previously carried a bare `tcp dport 8080` accept with no source match, so
+  every mesh node — including a revoked one — still reached the whole control
+  plane with enforcement on. It couldn't just be narrowed to members, because an
+  unjoined device is not a member and still has to call `join-request`, and
+  nftables can't match an HTTP path. Serving that one endpoint on its own
+  listener (`JOIN_PORT`, default 8081) lets the firewall open exactly it; the
+  management port gets no rule at all, and members reach it through their own
+  source-address accept.
 - **Private mode** (config-level, applies on node restart): drops public peers
   and sets `AllowedPublicKeys` to member node keys, turning the substrate into a
   closed enclave.

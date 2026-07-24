@@ -12,11 +12,12 @@ func TestBuildExitRulesDefaultMesh(t *testing.T) {
 	if len(rs.Sources) != 1 || rs.Sources[0] != YggPrefix {
 		t.Fatalf("default sources = %v, want [%s]", rs.Sources, YggPrefix)
 	}
-	// masquerade, forward-in, forward-return.
-	if len(rs.Rules) != 3 {
-		t.Fatalf("rule count = %d, want 3", len(rs.Rules))
+	// masquerade, forward-in, forward-return, terminal drop.
+	if len(rs.Rules) != 4 {
+		t.Fatalf("rule count = %d, want 4", len(rs.Rules))
 	}
-	if rs.Rules[0].Kind != RuleMasquerade || rs.Rules[1].Kind != RuleForwardIn || rs.Rules[2].Kind != RuleForwardReturn {
+	if rs.Rules[0].Kind != RuleMasquerade || rs.Rules[1].Kind != RuleForwardIn ||
+		rs.Rules[2].Kind != RuleForwardReturn || rs.Rules[3].Kind != RuleForwardDrop {
 		t.Errorf("unexpected rule order: %+v", rs.Rules)
 	}
 	if ScopedToMembers(rs.Sources) {
@@ -26,12 +27,17 @@ func TestBuildExitRulesDefaultMesh(t *testing.T) {
 
 func TestBuildExitRulesMemberScoped(t *testing.T) {
 	rs := BuildExitRules("ygg0", []string{"200:1::1", "201:2::2"})
-	// 2 sources * (masq+forward-in) + 1 forward-return.
-	if len(rs.Rules) != 5 {
-		t.Fatalf("rule count = %d, want 5", len(rs.Rules))
+	// 2 sources * (masq+forward-in) + forward-return + terminal drop.
+	if len(rs.Rules) != 6 {
+		t.Fatalf("rule count = %d, want 6", len(rs.Rules))
 	}
-	if rs.Rules[len(rs.Rules)-1].Kind != RuleForwardReturn {
-		t.Error("last rule must be the forward-return")
+	// The terminal drop is what makes member-scoping enforced rather than
+	// advisory: without it, a non-member's transit traffic was still forwarded.
+	if rs.Rules[len(rs.Rules)-1].Kind != RuleForwardDrop {
+		t.Error("last rule must be the terminal drop")
+	}
+	if rs.Rules[len(rs.Rules)-2].Kind != RuleForwardReturn {
+		t.Error("forward-return must precede the terminal drop")
 	}
 	if !ScopedToMembers(rs.Sources) {
 		t.Error("specific member sources should be scoped to members")
@@ -72,13 +78,13 @@ func installFake(t *testing.T) *fakePlatform {
 		setForwarding, readForwarding, applyExitRules, removeExitRules, exitRulesPresent = o1, o2, o3, o4, o5
 		addClientRoute, delClientRoute, clientRouteActive = o6, o7, o8
 	})
-	setForwarding = func(on bool) error { f.forwarding = on; return nil }
-	readForwarding = func() bool { return f.forwarding }
+	setForwarding = func(ifname string, on bool) error { f.forwarding = on; return nil }
+	readForwarding = func(ifname string) bool { return f.forwarding }
 	applyExitRules = func(rs ExitRuleSet) error { f.applied = rs; f.installed = true; return nil }
 	removeExitRules = func(ExitRuleSet) error { f.installed = false; return nil }
 	exitRulesPresent = func(ExitRuleSet) bool { return f.installed }
 	addClientRoute = func(prefix, address, _ string) error { f.routes[prefix] = address; return nil }
-	delClientRoute = func(prefix string) error { delete(f.routes, prefix); return nil }
+	delClientRoute = func(prefix, _, _ string) error { delete(f.routes, prefix); return nil }
 	clientRouteActive = func(prefix, address string) bool { return f.routes[prefix] == address }
 	return f
 }
@@ -174,5 +180,24 @@ func TestClientUseAndClear(t *testing.T) {
 	}
 	if st["enabled"] != false || st["exit_address"] != nil {
 		t.Errorf("client status after clear = %v", st)
+	}
+}
+
+// TestUseExitNodeRejectsBadPrefix covers the second-pass finding that the
+// client-exit prefix was fully caller-controlled and went straight to netlink:
+// an IPv4 or malformed CIDR would install a route nothing else expects on an
+// IPv6-only product.
+func TestUseExitNodeRejectsBadPrefix(t *testing.T) {
+	installFake(t)
+	path := filepath.Join(t.TempDir(), "commander-state.json")
+
+	for _, bad := range []string{"0.0.0.0/0", "192.168.1.0/24", "not-a-cidr", "::/x"} {
+		if _, err := UseExitNode(path, "200:1::1", bad); err == nil {
+			t.Errorf("prefix %q: want rejection, got nil error", bad)
+		}
+	}
+	// ::/0 (full tunnel) is a supported feature and must still be accepted.
+	if _, err := UseExitNode(path, "200:1::1", "::/0"); err != nil {
+		t.Errorf("::/0 should be accepted, got %v", err)
 	}
 }

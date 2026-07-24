@@ -75,9 +75,7 @@ func (s *Server) handleNetworkJoin(w http.ResponseWriter, r *http.Request) {
 
 	// Send the join request to the owner over the mesh.
 	payload, _ := json.Marshal(map[string]any{"name": name, "ygg_address": address, "node_key": key})
-	url := fmt.Sprintf("http://[%s]:%d/api/network/join-request", body.OwnerAddress, s.commanderPort())
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Post(url, "application/json", bytes.NewReader(payload))
+	resp, err := s.postJoinRequest(body.OwnerAddress, payload)
 	if err != nil || resp.StatusCode >= 400 {
 		warn := "owner returned an error"
 		if err != nil {
@@ -95,9 +93,52 @@ func (s *Server) handleNetworkJoin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, withStatus("requested", network.PublicStatus(network.LoadState(s.cfg.NetworkStateFile))))
 }
 
-// handleNetworkRoster serves the signed roster for members to sync. Open.
+// postJoinRequest delivers a join request to the owner, trying the dedicated
+// join listener first and falling back to the management port.
+//
+// The fallback is what makes this a rolling upgrade rather than a flag day: an
+// owner still running a build with no second listener only accepts join-request
+// on the management port, and — since that older build's firewall also still
+// opens the management port — that path keeps working until it's upgraded. Once
+// both ends are current, the join port is the one that survives enforcement.
+func (s *Server) postJoinRequest(ownerAddress string, payload []byte) (*http.Response, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	ports := []int{s.joinPort(), s.commanderPort()}
+
+	var lastErr error
+	for _, port := range ports {
+		url := fmt.Sprintf("http://[%s]:%d/api/network/join-request", ownerAddress, port)
+		resp, err := client.Post(url, "application/json", bytes.NewReader(payload))
+		if err != nil {
+			lastErr = err
+			continue // port closed / unreachable — try the next
+		}
+		// A 404 means we reached *a* listener that doesn't serve this route
+		// (e.g. some other service on the join port); keep looking.
+		if resp.StatusCode == http.StatusNotFound && port != ports[len(ports)-1] {
+			resp.Body.Close()
+			continue
+		}
+		return resp, nil
+	}
+	return nil, lastErr
+}
+
+// handleNetworkRoster serves the signed roster for members to sync. Gated on
+// membership rather than a bearer token: a fresh member has no side channel
+// to receive a token before its first sync, but Yggdrasil addresses are
+// self-certifying (unspoofable over an established connection — the same
+// assumption requireAdmin's mesh check relies on), so "the caller's mesh
+// source address is already a member" is a sound, bootstrap-free gate. A
+// revoked member's address drops out of the roster the instant Revoke
+// re-signs it, so this is self-invalidating too.
 func (s *Server) handleNetworkRoster(w http.ResponseWriter, r *http.Request) {
-	roster, _ := network.LoadState(s.cfg.NetworkStateFile)["roster"].(map[string]any)
+	state := network.LoadState(s.cfg.NetworkStateFile)
+	if !isLoopback(remoteIP(r)) && !isMemberAddress(state, remoteIP(r)) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "This action requires network membership"})
+		return
+	}
+	roster, _ := state["roster"].(map[string]any)
 	if roster == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "No roster available"})
 		return
@@ -105,12 +146,23 @@ func (s *Server) handleNetworkRoster(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, roster)
 }
 
+// isMemberAddress reports whether addr is a current roster member's ygg_address.
+func isMemberAddress(state map[string]any, addr string) bool {
+	for _, a := range network.MemberAddresses(state) {
+		if a == addr {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleNetworkApprove(w http.ResponseWriter, r *http.Request) {
 	s.networkMutate(w, r, func(nodeKey string) error {
-		if _, err := network.Approve(s.cfg.NetworkStateFile, nodeKey); err != nil {
+		state, err := network.Approve(s.cfg.NetworkStateFile, nodeKey)
+		if err != nil {
 			return err
 		}
-		return s.reapplyEnforcement(network.LoadState(s.cfg.NetworkStateFile))
+		return s.reapplyEnforcement(state)
 	})
 }
 
@@ -123,10 +175,11 @@ func (s *Server) handleNetworkDeny(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleNetworkRevoke(w http.ResponseWriter, r *http.Request) {
 	s.networkMutate(w, r, func(nodeKey string) error {
-		if _, err := network.Revoke(s.cfg.NetworkStateFile, nodeKey); err != nil {
+		state, err := network.Revoke(s.cfg.NetworkStateFile, nodeKey)
+		if err != nil {
 			return err
 		}
-		return s.reapplyEnforcement(network.LoadState(s.cfg.NetworkStateFile))
+		return s.reapplyEnforcement(state)
 	})
 }
 
@@ -210,24 +263,30 @@ func (s *Server) handleNetworkPrivateMode(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Could not update node config"})
 		return
 	}
-	state["private_mode"] = body.Enabled
-	network.SaveState(s.cfg.NetworkStateFile, state)
+	if _, err := network.SetPrivateMode(s.cfg.NetworkStateFile, body.Enabled); err != nil {
+		netError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "private_mode_updated", "enabled": body.Enabled,
 		"note": "Applies on node restart; membership firewall is immediate.",
 	})
 }
 
-// handleNetworkImportKey makes this node a co-owner by importing the key. localOnly.
+// handleNetworkImportKey makes this node a co-owner by importing the key
+// (encrypted_privkey/salt from ExportKey's export, plus the passphrase used
+// to create it). localOnly.
 func (s *Server) handleNetworkImportKey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		NetworkPrivkey string         `json:"network_privkey"`
-		Name           string         `json:"name"`
-		Roster         map[string]any `json:"roster"`
+		EncryptedPrivkey string         `json:"encrypted_privkey"`
+		Passphrase       string         `json:"passphrase"`
+		Salt             string         `json:"salt"`
+		Name             string         `json:"name"`
+		Roster           map[string]any `json:"roster"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
-	if body.NetworkPrivkey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "network_privkey is required"})
+	if body.EncryptedPrivkey == "" || body.Salt == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "encrypted_privkey and salt are required"})
 		return
 	}
 	address, key, err := s.selfIdentity()
@@ -239,7 +298,7 @@ func (s *Server) handleNetworkImportKey(w http.ResponseWriter, r *http.Request) 
 	if name == "" {
 		name = "admin"
 	}
-	if _, err := network.ImportKey(s.cfg.NetworkStateFile, body.NetworkPrivkey, name, address, key, body.Roster); err != nil {
+	if _, err := network.ImportKey(s.cfg.NetworkStateFile, body.EncryptedPrivkey, body.Passphrase, body.Salt, name, address, key, body.Roster); err != nil {
 		netError(w, err)
 		return
 	}
@@ -258,21 +317,22 @@ func (s *Server) handleNetworkLeave(w http.ResponseWriter, r *http.Request) {
 }
 
 // applyPrivateMode sets/clears AllowedPublicKeys (and drops public Peers) in the
-// Yggdrasil config. Takes effect on node restart.
+// Yggdrasil config. Takes effect on node restart. Goes through yggconf.Update
+// so this read-modify-write can't race a concurrent PersistPeer (peer add/
+// remove) clobbering each other's change to the same file.
 func (s *Server) applyPrivateMode(enabled bool, memberKeys []string) bool {
-	cfg, err := yggconf.Read(s.cfg.YggdrasilConfig)
-	if err != nil || cfg == nil {
-		return false
-	}
-	if enabled {
-		keys := make([]any, len(memberKeys))
-		for i, k := range memberKeys {
-			keys[i] = k
+	err := yggconf.Update(s.cfg.YggdrasilConfig, func(cfg map[string]any) error {
+		if enabled {
+			keys := make([]any, len(memberKeys))
+			for i, k := range memberKeys {
+				keys[i] = k
+			}
+			cfg["AllowedPublicKeys"] = keys
+			cfg["Peers"] = []any{}
+		} else {
+			cfg["AllowedPublicKeys"] = []any{}
 		}
-		cfg["AllowedPublicKeys"] = keys
-		cfg["Peers"] = []any{}
-	} else {
-		cfg["AllowedPublicKeys"] = []any{}
-	}
-	return yggconf.Write(s.cfg.YggdrasilConfig, cfg) == nil
+		return nil
+	})
+	return err == nil
 }

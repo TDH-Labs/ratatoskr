@@ -35,13 +35,23 @@ var (
 // membership is enforced); empty means the whole mesh.
 func Enable(statePath string, sources []string) (map[string]any, error) {
 	sources = defaultSources(sources)
-	if err := setForwarding(true); err != nil {
+	// Remember whether forwarding was already on before we touched it, so
+	// Disable can put it back instead of unconditionally forcing 0 — the
+	// interface's forwarding flag may have been set by something other than us.
+	// Only on the *first* enable: Enable is idempotent, and re-reading here
+	// once we're already on would record our own value as the "prior" and make
+	// Disable leave forwarding enabled forever.
+	updates := map[string]any{"exit_node": true, "exit_sources": toAnySlice(sources)}
+	if !savedExitIntent(statePath) {
+		updates["forwarding_prior"] = readForwarding(IfName())
+	}
+	if err := setForwarding(IfName(), true); err != nil {
 		return nil, err
 	}
 	if err := applyExitRules(BuildExitRules(IfName(), sources)); err != nil {
 		return nil, err
 	}
-	WriteState(statePath, map[string]any{"exit_node": true, "exit_sources": toAnySlice(sources)})
+	WriteState(statePath, updates)
 	return Status(statePath), nil
 }
 
@@ -51,7 +61,8 @@ func Disable(statePath string) (map[string]any, error) {
 	if err := removeExitRules(BuildExitRules(IfName(), sources)); err != nil {
 		return nil, err
 	}
-	if err := setForwarding(false); err != nil {
+	// Restore the pre-Enable value rather than forcing 0.
+	if err := setForwarding(IfName(), boolOr(ReadState(statePath)["forwarding_prior"], false)); err != nil {
 		return nil, err
 	}
 	WriteState(statePath, map[string]any{"exit_node": false})
@@ -63,7 +74,7 @@ func Status(statePath string) map[string]any {
 	sources := savedSources(statePath)
 	return map[string]any{
 		"enabled":           exitRulesPresent(BuildExitRules(IfName(), sources)),
-		"forwarding":        readForwarding(),
+		"forwarding":        readForwarding(IfName()),
 		"interface":         IfName(),
 		"scoped_to_members": ScopedToMembers(sources),
 		"advertised_prefix": AdvertisedPrefix,
@@ -83,6 +94,14 @@ func UseExitNode(statePath, address, prefix string) (map[string]any, error) {
 	if prefix == "" {
 		prefix = "::/0"
 	}
+	// The prefix is caller-supplied and becomes a kernel route, so validate it
+	// here (platform-neutral, testable) rather than only inside netlink. This is
+	// an IPv6-only product: an IPv4 or malformed CIDR is always a mistake, and
+	// letting one through would install a route nothing else in the system
+	// expects.
+	if err := validateClientPrefix(prefix); err != nil {
+		return nil, err
+	}
 	if err := addClientRoute(prefix, address, IfName()); err != nil {
 		return nil, err
 	}
@@ -95,7 +114,9 @@ func ClearExitNode(statePath string) (map[string]any, error) {
 	st := savedClientState(statePath)
 	prefix := strOr(st["prefix"], "::/0")
 	if len(st) > 0 {
-		delClientRoute(prefix) // best-effort
+		// Pass the saved gateway/interface so the delete matches the route we
+		// installed rather than whatever currently owns this destination.
+		delClientRoute(prefix, strOr(st["address"], ""), IfName()) // best-effort
 	}
 	WriteState(statePath, map[string]any{"client_exit": map[string]any{}})
 	return ClientStatus(statePath), nil

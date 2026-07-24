@@ -34,3 +34,19 @@ yarn-error.log*
 # Docker volumes
 yggdrasil-config/
 yggdrasil-socket/
+
+# Runtime state — commander-network.json holds the network PRIVATE KEY when
+# this node owns a network, and the others hold membership/device/token data.
+# These normally live in /etc/yggdrasil, but COMMANDER_* env vars can point
+# them anywhere (including here, e.g. while debugging), so never let one be
+# committed. .dockerignore already excludes them from the build context.
+commander-*.json
+commander-*.log
+frontend/tsconfig.tsbuildinfo
+
+# Per-session agent scaffold (AGENTS.md is a symlink outside the repo).
+# These have been committed by accident before — keep them ignored.
+AGENTS.md
+plan.md
+research.md
+scratchpad.md

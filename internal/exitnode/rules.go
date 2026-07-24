@@ -12,7 +12,11 @@
 // orchestration is testable with a fake.
 package exitnode
 
-import "os"
+import (
+	"net"
+	"os"
+	"strconv"
+)
 
 const (
 	// YggPrefix is the Yggdrasil address range; the default exit source set.
@@ -31,6 +35,7 @@ const (
 	RuleMasquerade    ExitRuleKind = iota // nat: -s src ! -o ygg0 -> masquerade
 	RuleForwardIn                         // forward: -i ygg0 -s src -> accept
 	RuleForwardReturn                     // forward: -o ygg0 established,related -> accept
+	RuleForwardDrop                       // forward: -i ygg0 -> drop (terminal)
 )
 
 // ExitRule is one host-side gateway rule.
@@ -56,21 +61,52 @@ func defaultSources(sources []string) []string {
 
 // BuildExitRules computes the gateway rule set in the Python backend's order:
 // for each allowed source a masquerade + a forward-in accept, then a single
-// forward-return accept for established/related traffic back to the mesh.
+// forward-return accept for established/related traffic back to the mesh, then
+// a terminal drop for anything else arriving over the mesh interface.
+//
+// That trailing drop is what makes member-scoping actually *enforced*. Without
+// it the forward chain only ever appended accepts and defaulted to accept, so a
+// non-member's transit traffic was still forwarded — scoping relied entirely on
+// such traffic not being masqueraded (thus having no return path to the
+// internet), which does nothing to stop mesh-to-mesh or same-host-interface
+// forwarding. Status reported scoped_to_members: true for a gateway that did
+// not, in fact, refuse non-members.
+//
+// The drop is deliberately matched on iifname == the mesh interface rather than
+// expressed as a chain policy: this is a base chain on the FORWARD hook, so a
+// drop *policy* would apply to every forwarded packet on the host (Docker
+// bridges, other VMs, unrelated routing), not just mesh ingress. Matching the
+// input interface keeps the blast radius to traffic we actually own.
 func BuildExitRules(ifname string, sources []string) ExitRuleSet {
 	if ifname == "" {
 		ifname = DefaultIfName
 	}
 	sources = defaultSources(sources)
-	rules := make([]ExitRule, 0, len(sources)*2+1)
+	rules := make([]ExitRule, 0, len(sources)*2+2)
 	for _, s := range sources {
 		rules = append(rules,
 			ExitRule{Kind: RuleMasquerade, Source: s},
 			ExitRule{Kind: RuleForwardIn, Source: s},
 		)
 	}
-	rules = append(rules, ExitRule{Kind: RuleForwardReturn})
+	rules = append(rules, ExitRule{Kind: RuleForwardReturn}, ExitRule{Kind: RuleForwardDrop})
 	return ExitRuleSet{IfName: ifname, Sources: sources, Rules: rules}
+}
+
+// validateClientPrefix rejects a client-exit prefix that isn't a well-formed
+// IPv6 CIDR. ::/0 (full tunnel) is allowed — it's a supported feature — but it
+// does replace the host's existing IPv6 default route while active; ClearExitNode
+// removes only the exact route this node installed, so a pre-existing default
+// route is no longer collateral damage on teardown.
+func validateClientPrefix(prefix string) error {
+	ip, ipnet, err := net.ParseCIDR(prefix)
+	if err != nil {
+		return &Error{"Invalid prefix " + strconv.Quote(prefix) + ": must be an IPv6 CIDR like ::/0"}
+	}
+	if ip.To4() != nil || ipnet.IP.To4() != nil {
+		return &Error{"Invalid prefix " + strconv.Quote(prefix) + ": this is an IPv6-only exit (no NAT64/IPv4 egress)"}
+	}
+	return nil
 }
 
 // ScopedToMembers reports whether enforcement has narrowed the gateway to

@@ -42,6 +42,9 @@ func call(t *testing.T, srv http.Handler, method, path, body, remoteAddr, bearer
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.RemoteAddr = remoteAddr
+	// csrfMiddleware requires a JSON content type on state-changing requests
+	// (see csrf.go); real clients always send it.
+	r.Header.Set("Content-Type", "application/json")
 	if bearer != "" {
 		r.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -183,7 +186,7 @@ func TestManagementRejectsNonMesh(t *testing.T) {
 func TestKeyExportLoopbackOnly(t *testing.T) {
 	srv := adminServer(t)
 	token, _ := enroll(t, srv)
-	code, _ := call(t, srv, http.MethodGet, "/api/network/export-key", "", meshA, token)
+	code, _ := call(t, srv, http.MethodPost, "/api/network/export-key", `{"passphrase":"x"}`, meshA, token)
 	if code != http.StatusForbidden {
 		t.Fatalf("export-key off loopback: want 403, got %d", code)
 	}
@@ -194,8 +197,10 @@ func TestJoinRequestMeshReachable(t *testing.T) {
 	srv := adminServer(t)
 	// No network exists yet → the handler returns 400, proving the loopback
 	// guard did NOT block it (would be 403).
+	// ygg_address must be the caller's own (self-certifying) source address —
+	// meshA is [200:2222::2]:5555.
 	code, _ := call(t, srv, http.MethodPost, "/api/network/join-request",
-		`{"name":"p","ygg_address":"200:2::2","node_key":"z"}`, meshA, "")
+		`{"name":"p","ygg_address":"200:2222::2","node_key":"z"}`, meshA, "")
 	if code != http.StatusBadRequest {
 		t.Fatalf("join-request over mesh: want 400, got %d", code)
 	}

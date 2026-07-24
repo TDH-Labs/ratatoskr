@@ -16,7 +16,6 @@ func TestValidatePeerURI(t *testing.T) {
 		"quic://example.com:9001",
 		"ws://example.com:9001/path",
 		"wss://example.com:9001/path",
-		"unix:///var/run/yggdrasil.sock",
 		"tls://example.com:9001?key=abcd1234",
 	}
 	for _, uri := range valid {
@@ -39,6 +38,7 @@ func TestValidatePeerURI(t *testing.T) {
 		{"tcp://example.com:9001\nEvilHeader: injected", "control character (newline)"},
 		{"tcp://example.com:9001\x00", "control character (NUL)"},
 		{"tcp://" + strings.Repeat("a", 600) + ":9001", "exceeds max length"},
+		{"unix:///var/run/yggdrasil.sock", "unix scheme dropped: peering is over-the-wire only"},
 	}
 	for _, tc := range invalid {
 		if err := validatePeerURI(tc.uri); err == nil {

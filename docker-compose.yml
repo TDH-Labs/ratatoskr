@@ -4,7 +4,24 @@ services:
       context: ./yggdrasil
     container_name: yggdrasil-node
     network_mode: host
-    privileged: true
+    # Scoped capabilities instead of privileged: true — Yggdrasil needs to
+    # create/configure the ygg0 TUN interface (NET_ADMIN + /dev/net/tun) and
+    # send/receive raw packets for its own protocol framing (NET_RAW).
+    # privileged also grants full /dev access and disables seccomp/AppArmor,
+    # so any RCE in this container previously meant a near-trivial host
+    # escape; this is the actual minimal set, not everything.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun
+    # no-new-privileges blocks a setuid/setgid binary inside the image from
+    # regaining privileges this container deliberately dropped, so a foothold
+    # here can't escalate past cap_drop: ALL + the two adds above.
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     volumes:
       - yggdrasil-config:/etc/yggdrasil
@@ -22,10 +39,58 @@ services:
     container_name: yggdrasil-commander
     # Host networking + NET_ADMIN are required so the exit-node feature can
     # manage IPv6 forwarding/NAT on the host and see the Yggdrasil interface.
+    # yggdrasil must stay on host networking too (it needs to create ygg0 and
+    # peer on host-routable addresses), so this container sharing its
+    # namespace instead of network_mode: host would be no real isolation
+    # improvement — accepted as a structural limitation of this pairing, not
+    # fixable without moving yggdrasil off host networking (a bigger change).
+    #
+    # cap_drop: ALL + the two adds below is the minimal capability set for the
+    # admin socket + firewall/exit-node nftables/netlink calls this container
+    # makes (live-verified: socket connect and a real nftables apply both
+    # worked under this exact set, with no security_opt at all).
+    #
+    # security_opt systempaths=unconfined is separately required for exit-node
+    # mode specifically: enabling it writes /proc/sys/net/ipv6/conf/<ifname>/
+    # forwarding, and Docker masks/read-onlys /proc/sys by default for every
+    # non-privileged container — root-cause diagnosed and confirmed live:
+    # NET_ADMIN (even plus SYS_ADMIN) does not unmask it; only systempaths=
+    # unconfined or full privileged does. Live-verified end-to-end (a real
+    # yggdrasil container's interface, a real ratatoskrd binary, a real
+    # POST /api/exit-node call) that this combination — NOT privileged, NOT
+    # extra capabilities — makes exit-node enable/disable work. Docker
+    # refuses any bind-mount targeting a path inside /proc at all (tried; it
+    # errors "cannot be mounted because it is inside /proc"), so there is no
+    # more targeted way to unmask only /proc/sys/net short of this flag.
+    # It's still meaningfully narrower than privileged: true — capabilities
+    # stay capped at cap_drop: ALL + the two adds above, /dev access stays
+    # limited to nothing extra, and seccomp/AppArmor confinement (a separate
+    # security_opt axis) are untouched.
     network_mode: host
+    cap_drop:
+      - ALL
     cap_add:
       - NET_ADMIN
       - NET_RAW
+    #
+    # no-new-privileges is added alongside it: systempaths=unconfined widens
+    # what a foothold in this container can *read/write under /proc/sys*, so it
+    # matters more here than anywhere else that a setuid binary can't also
+    # regain the capabilities cap_drop: ALL took away.
+    #
+    # read_only pins the container rootfs immutable — the binary only ever
+    # writes to /etc/yggdrasil (a named volume, still writable) and its state
+    # temp files are created in that same directory, so nothing legitimate
+    # needs a writable rootfs. tmpfs /tmp is provided anyway so any incidental
+    # temp use degrades to memory rather than failing. (Reasoned from the code
+    # paths, not live-verified on a Linux host in this pass — if the app ever
+    # fails to start with a read-only filesystem error, that is the knob.)
+    security_opt:
+      - systempaths=unconfined
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     depends_on:
       - yggdrasil
     restart: unless-stopped
@@ -38,6 +103,11 @@ services:
       - YGGDRASIL_IFNAME=ygg0
       - PEER_LISTEN_PORT=9001
       - PORT=8080
+      # The join-request listener. Split off the management port so the
+      # membership firewall can open THIS port to the mesh (an unjoined device
+      # has to be able to ask) while leaving 8080 scoped to members only.
+      # Both containers use host networking, so this binds the host directly.
+      - JOIN_PORT=8081
       # Set this to your node's publicly reachable IP/hostname for working
       # peering invites. Leave unset to auto-detect at runtime.
       # - PUBLIC_ADDRESS=

@@ -213,6 +213,13 @@ docker-compose down
 
 ## API Endpoints
 
+> **Writing to the API from a script?** Every state-changing request (`POST`,
+> `PUT`, `DELETE`) must send `Content-Type: application/json` or it is rejected
+> with 415. That requirement is what stops a web page you happen to visit from
+> driving this node over loopback — see
+> [Request requirements](backend/API.md#request-requirements). Most endpoints
+> also require local or mesh-admin access.
+
 - `GET /api/status` - Backend and Yggdrasil socket health check
 - `GET /api/self` - Get node information (address, key, subnet, routing entries)
 - `GET /api/peers` - List connected peers

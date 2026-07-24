@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -16,6 +17,15 @@ import (
 
 // YggCIDR is the Yggdrasil node address range.
 const YggCIDR = "0200::/7"
+
+// bookMu serializes the load-modify-save in AddDevice/UpdateDevice/RemoveDevice.
+// Each reads the whole book, mutates a copy and writes it back, so two
+// concurrent admin requests would otherwise both read the same pre-mutation
+// list and the later save would drop the earlier one's device. The atomic
+// rename in save() prevents a torn file, not a lost update. (Uniqueness checks
+// on name/address are inside the critical section too, so two adds racing the
+// same name can't both pass.)
+var bookMu sync.Mutex
 
 var (
 	yggNet      *net.IPNet
@@ -74,12 +84,26 @@ func save(path string, devices []map[string]any) error {
 	if err != nil {
 		return &DeviceError{"Could not write device book: " + err.Error()}
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	// A unique temp name (not a predictable "path.tmp") so a pre-planted
+	// symlink can't redirect the write; os.CreateTemp's 0600 also fixes this
+	// file's previous world-readable 0644.
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return &DeviceError{"Could not write device book: " + err.Error()}
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	name := tmp.Name()
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if werr != nil {
+		os.Remove(name)
+		return &DeviceError{"Could not write device book: " + werr.Error()}
+	}
+	if cerr != nil {
+		os.Remove(name)
+		return &DeviceError{"Could not write device book: " + cerr.Error()}
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
 		return &DeviceError{"Could not write device book: " + err.Error()}
 	}
 	return nil
@@ -96,6 +120,9 @@ func dstr(d map[string]any, k string) string {
 
 // AddDevice adds a device, failing on an invalid name/address or a duplicate.
 func AddDevice(path, name, address, notes string) (map[string]any, error) {
+	bookMu.Lock()
+	defer bookMu.Unlock()
+
 	name = strings.TrimSpace(name)
 	if !nameRe.MatchString(name) {
 		return nil, &DeviceError{"Name must be 1-63 chars: letters, digits, space, . _ -"}
@@ -129,6 +156,9 @@ func AddDevice(path, name, address, notes string) (map[string]any, error) {
 
 // UpdateDevice renames / re-notes an existing device (nil leaves a field as-is).
 func UpdateDevice(path, address string, name, notes *string) (map[string]any, error) {
+	bookMu.Lock()
+	defer bookMu.Unlock()
+
 	address = NormalizeAddress(address)
 	devices := load(path)
 	var target map[string]any
@@ -164,6 +194,9 @@ func UpdateDevice(path, address string, name, notes *string) (map[string]any, er
 
 // RemoveDevice removes a device by address, reporting whether one was removed.
 func RemoveDevice(path, address string) (bool, error) {
+	bookMu.Lock()
+	defer bookMu.Unlock()
+
 	address = NormalizeAddress(address)
 	devices := load(path)
 	remaining := make([]map[string]any, 0, len(devices))

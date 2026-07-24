@@ -37,8 +37,10 @@ func TestCORSWildcardAllowsAnyOrigin(t *testing.T) {
 	}
 }
 
-func TestCORSDefaultIsWildcard(t *testing.T) {
-	// Zero-value CORSOrigins ("") should behave like "*", matching config.Load's default.
+func TestCORSDefaultIsSameOriginOnly(t *testing.T) {
+	// Zero-value CORSOrigins ("") is config.Load's default: wildcard is opt-in
+	// via RATATOSKR_CORS_ORIGINS=*, not the default, since the routes this
+	// protects include ones with no auth token to fall back on.
 	ts := serverWithCORS(t, "")
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/status", nil)
 	req.Header.Set("Origin", "https://anything.example")
@@ -47,8 +49,8 @@ func TestCORSDefaultIsWildcard(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "*" {
-		t.Errorf("Access-Control-Allow-Origin = %q, want \"*\"", got)
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("Access-Control-Allow-Origin = %q, want no header (cross-origin fails closed)", got)
 	}
 }
 

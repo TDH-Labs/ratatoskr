@@ -13,18 +13,79 @@ interface PairingPayload {
 
 /** Parses a pairing QR's payload — {"base_url":"...","token":"rk_..."} — from
  * either a decoded QR string or pasted text. A bare "rk_..." token is also
- * accepted (same-origin remote-control mode, no base_url). */
+ * accepted (same-origin remote-control mode, no base_url). A non-empty
+ * base_url must be a valid http(s) URL — rejecting the whole payload
+ * otherwise — so a crafted QR can't smuggle in a javascript:/data:/file:
+ * scheme via a field the app later persists and displays. */
 function parsePairingPayload(text: string): PairingPayload | null {
   try {
     const obj = JSON.parse(text);
     if (typeof obj?.token === 'string') {
-      return { base_url: typeof obj.base_url === 'string' ? obj.base_url : '', token: obj.token };
+      const base_url = typeof obj.base_url === 'string' ? obj.base_url : '';
+      if (base_url && !isAcceptablePairingTarget(base_url)) return null;
+      return { base_url, token: obj.token };
     }
   } catch {
     // Not JSON.
   }
   if (text.startsWith('rk_')) return { base_url: '', token: text };
   return null;
+}
+
+/** True for a Yggdrasil mesh address literal (0200::/7 — first 16-bit group in
+ * 0x0200..0x03ff). URL.hostname strips the brackets from an IPv6 literal. */
+function isMeshHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (!h.includes(':')) return false;
+  const first = h.split(':')[0];
+  if (!first) return false; // "::1" and friends
+  const group = parseInt(first, 16);
+  return !Number.isNaN(group) && group >= 0x0200 && group <= 0x03ff;
+}
+
+/** True for an address that can't leave the local network. */
+function isLocalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
+  if (/^10\./.test(h) || /^192\.168\./.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  return /^(fe80|fc|fd)/.test(h); // link-local / unique-local IPv6
+}
+
+/** Whether a pairing payload's base_url is somewhere we're willing to send an
+ * admin bearer token.
+ *
+ * Scheme validation alone (the previous isHttpUrl) blocked javascript:/data:/
+ * file: smuggling but still accepted `http://evil.example` — so a crafted QR
+ * could point the dashboard at an attacker's host and the very next request
+ * would ship the token there in cleartext, while the user believed they were
+ * administering their own node.
+ *
+ * https is fine anywhere. Cleartext http is allowed only where it cannot be
+ * read off the wire by a stranger: a mesh address (Yggdrasil encrypts at L3,
+ * and this is the normal pairing target) or a loopback/private-LAN address
+ * (the documented same-LAN flow). Cleartext to a public host is refused. */
+function isAcceptablePairingTarget(value: string): boolean {
+  try {
+    const u = new URL(value);
+    if (u.protocol === 'https:') return true;
+    if (u.protocol !== 'http:') return false;
+    return isMeshHost(u.hostname) || isLocalHost(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** The host to show in the explicit "you are about to connect to X"
+ * confirmation line — null when baseUrl isn't a parseable http(s) URL
+ * (including empty, meaning "this device"). */
+function targetHost(baseUrl: string): string | null {
+  if (!baseUrl) return null;
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return null;
+  }
 }
 
 export default function ConnectPage() {
@@ -48,6 +109,14 @@ export default function ConnectPage() {
   };
 
   const handleConnect = async () => {
+    if (baseUrl && !isAcceptablePairingTarget(baseUrl)) {
+      setStatus('error');
+      setError(
+        'Node URL must be https://, or http:// to a mesh (200::/7) or local address — ' +
+          'an admin token must never be sent in cleartext to a public host'
+      );
+      return;
+    }
     setStatus('testing');
     setError(null);
     const previous = getRemoteConfig();
@@ -140,9 +209,21 @@ export default function ConnectPage() {
             />
           </div>
 
+          <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+            {targetHost(baseUrl) ? (
+              <>
+                Connecting to <span className="font-mono font-medium">{targetHost(baseUrl)}</span>
+              </>
+            ) : baseUrl ? (
+              <span className="text-red-600">Not a valid http:// or https:// URL</span>
+            ) : (
+              'Connecting to this device'
+            )}
+          </p>
+
           <button
             onClick={handleConnect}
-            disabled={!token || status === 'testing'}
+            disabled={!token || status === 'testing' || (!!baseUrl && !targetHost(baseUrl))}
             className="w-full bg-emerald-500 hover:bg-emerald-600 disabled:bg-emerald-300 text-white font-medium py-2.5 px-4 rounded-lg flex items-center justify-center gap-2"
           >
             {status === 'testing' ? (

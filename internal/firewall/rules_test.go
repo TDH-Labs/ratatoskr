@@ -13,7 +13,7 @@ func kinds(rs RuleSet) []RuleKind {
 func TestBuildRuleSetOrder(t *testing.T) {
 	rs := BuildRuleSet("ygg0", []string{"200:1::1", "201:2::2"}, 8080)
 	want := []RuleKind{
-		RuleEstablished, RuleICMPv6, RuleCommanderPort,
+		RuleEstablished, RuleICMPv6, RuleJoinPort,
 		RuleAllowSource, RuleAllowSource, RuleDrop,
 	}
 	got := kinds(rs)
@@ -106,5 +106,45 @@ func TestStatusNeverErrorsShape(t *testing.T) {
 	}
 	if s["chain"] != ChainName {
 		t.Errorf("chain = %v, want %v", s["chain"], ChainName)
+	}
+}
+
+// TestManagementPortNotOpenedToNonMembers is the regression test for the
+// long-standing finding that enforcement protected nothing on the control
+// plane: the chain used to carry a bare `tcp dport <management>` accept with no
+// source match, so any mesh node — including a revoked one — reached the API
+// even with enforcement on.
+//
+// The port rule now opens the JOIN listener only. A member still reaches
+// management through its own source accept; a non-member falls through to the
+// terminal drop.
+func TestManagementPortNotOpenedToNonMembers(t *testing.T) {
+	const joinPort, mgmtPort = 8081, 8080
+	member := "200:aaaa::1"
+	rs := BuildRuleSet("ygg0", []string{member}, joinPort)
+
+	var portRules []Rule
+	for _, r := range rs.Rules {
+		if r.Kind == RuleJoinPort {
+			portRules = append(portRules, r)
+		}
+	}
+	if len(portRules) != 1 {
+		t.Fatalf("want exactly one port-open rule, got %d", len(portRules))
+	}
+	if portRules[0].Port != joinPort {
+		t.Errorf("port rule opens %d, want the join port %d", portRules[0].Port, joinPort)
+	}
+	if portRules[0].Port == mgmtPort {
+		t.Error("the management port must not be opened to non-members")
+	}
+
+	// A member is still admitted (by source, which covers every port).
+	if !rs.Allows(member) {
+		t.Error("member lost its source accept — it can no longer reach management")
+	}
+	// And the chain still terminates in a drop.
+	if rs.Rules[len(rs.Rules)-1].Kind != RuleDrop {
+		t.Error("chain must end in the terminal drop")
 	}
 }

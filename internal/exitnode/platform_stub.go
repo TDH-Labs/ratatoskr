@@ -7,9 +7,9 @@ package exitnode
 // model and the enable/disable state machine are still exercised by tests, which
 // inject fakes over these vars.
 
-func platformSetForwarding(bool) error { return ErrUnsupported }
+func platformSetForwarding(ifname string, on bool) error { return ErrUnsupported }
 
-func platformReadForwarding() bool { return false }
+func platformReadForwarding(ifname string) bool { return false }
 
 func platformApplyExitRules(ExitRuleSet) error { return ErrUnsupported }
 
@@ -19,6 +19,6 @@ func platformExitRulesPresent(ExitRuleSet) bool { return false }
 
 func platformAddClientRoute(prefix, address, ifname string) error { return ErrUnsupported }
 
-func platformDelClientRoute(prefix string) error { return ErrUnsupported }
+func platformDelClientRoute(prefix, address, ifname string) error { return ErrUnsupported }
 
 func platformClientRouteActive(prefix, address string) bool { return false }

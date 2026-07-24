@@ -146,6 +146,23 @@ export interface ApiError {
 // loopback/LAN address). A remote-control client (e.g. a phone) can instead
 // point at a node over the mesh by storing a base URL + bearer token; see
 // getRemoteConfig / setRemoteConfig below.
+//
+// STORAGE CHOICE (reviewed, deliberate): the token lives in localStorage, so
+// it is readable by any script running in this origin. That is a real
+// blast-radius amplifier IF an XSS is ever introduced — there is no sink today
+// (all mesh-supplied data is rendered as escaped JSX), but the CSP has to carry
+// script-src 'unsafe-inline' for Next's static-export hydration, so CSP would
+// not stop an injected inline script either.
+//
+// It is kept in localStorage anyway because this is an installable PWA whose
+// whole point is to administer a node from a phone: sessionStorage would force
+// re-pairing on every app launch. The compensating control is server-side —
+// tokens are bound to the enrolled device's Yggdrasil address (internal/admins),
+// so a stolen token is inert unless the thief also controls that node's key,
+// and revocation is immediate and loopback-only.
+//
+// If that trade is ever judged wrong, the fix is an in-memory token plus an
+// explicit "remember this node" opt-in, not a silent switch to sessionStorage.
 const REMOTE_BASE_KEY = 'ratatoskr.remote.baseUrl';
 const REMOTE_TOKEN_KEY = 'ratatoskr.remote.token';
 // Fired whenever setRemoteConfig() changes the stored config. A plain

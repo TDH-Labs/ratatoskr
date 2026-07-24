@@ -1,10 +1,12 @@
 package server
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"math/rand"
+	"math/big"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -66,7 +68,35 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) fetchPublicPeers() (map[string]any, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
+	// The peers returned here are fed straight into the live crypto core via
+	// addPeer and persisted, so this fetch is a trust boundary: whoever answers
+	// it chooses who this node peers with. PUBLIC_PEERS_URL is operator-settable
+	// and was not scheme-checked, so a plain http:// override (or an http
+	// redirect) silently downgraded that boundary to anything on the path.
+	// Require TLS; the response is still unsigned, which is a documented
+	// residual — see the note in README/ARCHITECTURE.
+	u, err := url.Parse(s.cfg.PublicPeersURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid public peers URL: %w", err)
+	}
+	// http is tolerated only for a loopback host (local mirror / test feed):
+	// nothing leaves the machine, so there is no path to man-in-the-middle.
+	if u.Scheme != "https" && !isLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("public peers URL must use https (got %q)", u.Scheme)
+	}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		// Don't let a redirect walk the fetch off TLS.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != "https" && !isLoopbackHost(req.URL.Hostname()) {
+				return fmt.Errorf("refusing redirect to non-https %q", req.URL.Scheme)
+			}
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			return nil
+		},
+	}
 	resp, err := client.Get(s.cfg.PublicPeersURL)
 	if err != nil {
 		return nil, err
@@ -121,13 +151,31 @@ func regionPreferred(country string) bool {
 }
 
 // sample returns up to n random distinct elements of xs (Python random.sample).
+//
+// Uses crypto/rand rather than math/rand: this picks which public peers the
+// node connects to, and a predictable choice is a (weak, but free to remove)
+// lever for an adversary trying to get a node onto peers they control. A
+// Fisher-Yates shuffle over a crypto/rand source is the same cost here.
 func sample(xs []string, n int) []string {
 	if n > len(xs) {
 		n = len(xs)
 	}
-	idx := rand.Perm(len(xs))[:n]
+	perm := make([]int, len(xs))
+	for i := range perm {
+		perm[i] = i
+	}
+	for i := len(perm) - 1; i > 0; i-- {
+		jBig, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			// crypto/rand failing is not survivable-but-ignorable here; fall
+			// back to the unshuffled order rather than a predictable PRNG.
+			break
+		}
+		j := int(jBig.Int64())
+		perm[i], perm[j] = perm[j], perm[i]
+	}
 	out := make([]string, n)
-	for i, j := range idx {
+	for i, j := range perm[:n] {
 		out[i] = xs[j]
 	}
 	return out

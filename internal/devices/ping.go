@@ -24,9 +24,10 @@ func pingICMPv6(address string) (bool, *float64) {
 	}
 	defer conn.Close()
 
+	echoID, echoSeq := os.Getpid()&0xffff, 1
 	msg := icmp.Message{
 		Type: ipv6.ICMPTypeEchoRequest, Code: 0,
-		Body: &icmp.Echo{ID: os.Getpid() & 0xffff, Seq: 1, Data: []byte("ratatoskr")},
+		Body: &icmp.Echo{ID: echoID, Seq: echoSeq, Data: []byte("ratatoskr")},
 	}
 	wb, err := msg.Marshal(nil)
 	if err != nil {
@@ -52,6 +53,12 @@ func pingICMPv6(address string) (bool, *float64) {
 		if rm.Type == ipv6.ICMPTypeEchoReply {
 			if pa, ok := peer.(*net.IPAddr); ok && !pa.IP.Equal(dst) {
 				continue // reply from someone else
+			}
+			// Match the echo ID/Seq too: this is a shared raw socket, so
+			// without it any echo reply from the right peer counts as ours —
+			// including one answering a different probe entirely.
+			if echo, ok := rm.Body.(*icmp.Echo); !ok || echo.ID != echoID || echo.Seq != echoSeq {
+				continue
 			}
 			ms := float64(time.Since(start).Microseconds()) / 1000.0
 			return true, &ms

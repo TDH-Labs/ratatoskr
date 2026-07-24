@@ -39,6 +39,21 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
+      <head>
+        {/* A baseline that travels WITH the bundle. Every real protective
+            header is set by the Go binary (internal/server/headers.go), and
+            next.config.js can't set headers under output:'export'. If this
+            static export is ever served by anything else — a CDN, nginx, S3,
+            `next start` — it would otherwise run with no CSP at all. Note a
+            meta CSP cannot express frame-ancestors (ignored outside a real
+            header), so anti-framing still depends on the Go host; this floor
+            covers script/style/connect origins. */}
+        <meta
+          httpEquiv="Content-Security-Policy"
+          content="default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' data:"
+        />
+        <meta name="referrer" content="no-referrer" />
+      </head>
       <body className={`${inter.className} antialiased bg-slate-50`}>
         <div className="flex h-screen overflow-hidden">
           {/* Desktop sidebar (hidden on mobile) */}

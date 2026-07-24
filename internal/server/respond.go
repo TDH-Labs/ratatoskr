@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/tdhlabs/ratatoskr/internal/yggadmin"
@@ -31,11 +32,21 @@ func pick(m map[string]any, def any, keys ...string) any {
 // a connection failure (ConnError) becomes 503 Service Unavailable, mirroring
 // Python's ConnectionError; any other failure becomes 502 Bad Gateway,
 // mirroring Python's ValueError. The body is always {"error": "..."}.
-func writeYggError(w http.ResponseWriter, err error) {
+//
+// The underlying error text can carry internals (notably the admin socket's
+// filesystem path), so it is returned verbatim only to a loopback caller — the
+// local operator, for whom it's the useful part. Everyone else gets a generic
+// message and the detail goes to the server log.
+func writeYggError(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusBadGateway
 	var ce *yggadmin.ConnError
 	if errors.As(err, &ce) {
 		status = http.StatusServiceUnavailable
 	}
-	writeJSON(w, status, map[string]any{"error": err.Error()})
+	if isLoopback(remoteIP(r)) {
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	log.Printf("yggdrasil admin error on %s: %v", r.URL.Path, err)
+	writeJSON(w, status, map[string]any{"error": "Could not reach the Yggdrasil node"})
 }

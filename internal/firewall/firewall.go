@@ -9,8 +9,8 @@ var ErrUnsupported = errors.New("membership firewall requires Linux with nftable
 // Apply (re)builds the membership chain to allow only the given member
 // addresses. Idempotent: safe to call on every roster change. Include this
 // node's own address in members so it is never locked out.
-func Apply(members []string, commanderPort int) error {
-	return platformApply(BuildRuleSet(IfName(), members, commanderPort))
+func Apply(members []string, joinPort int) error {
+	return platformApply(BuildRuleSet(IfName(), members, joinPort))
 }
 
 // Clear removes enforcement entirely (the disable / escape hatch).

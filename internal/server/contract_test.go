@@ -83,7 +83,7 @@ func TestContractParity(t *testing.T) {
 		{"sync", "POST", "/api/network/sync", "", []int{400}, []string{"error"}},
 		{"enforcement", "POST", "/api/network/enforcement", `{"enabled":false}`, []int{400}, []string{"error"}},
 		{"private-mode", "POST", "/api/network/private-mode", `{"enabled":false}`, []int{400}, []string{"error"}},
-		{"export-key", "GET", "/api/network/export-key", "", []int{400}, []string{"error"}},
+		{"export-key", "POST", "/api/network/export-key", `{"passphrase":"x"}`, []int{400}, []string{"error"}},
 		{"import-key", "POST", "/api/network/import-key", `{}`, []int{400}, []string{"error"}},
 		{"leave", "POST", "/api/network/leave", "", []int{200}, []string{"role"}},
 		{"admin-list", "GET", "/api/admin/devices", "", []int{200}, []string{"devices"}},
@@ -95,7 +95,8 @@ func TestContractParity(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			srv := contractServer(t, "")
 			req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
-			req.RemoteAddr = "127.0.0.1:5555" // loopback: passes localOnly/requireAdmin
+			req.Header.Set("Content-Type", "application/json") // required by csrfMiddleware
+			req.RemoteAddr = "127.0.0.1:5555"                  // loopback: passes localOnly/requireAdmin
 			rec := httptest.NewRecorder()
 			srv.ServeHTTP(rec, req)
 
@@ -129,6 +130,7 @@ func TestContractBootstrap(t *testing.T) {
 
 	srv := contractServer(t, feed.URL)
 	req := httptest.NewRequest("POST", "/api/bootstrap", nil)
+	req.Header.Set("Content-Type", "application/json") // required by csrfMiddleware
 	req.RemoteAddr = "127.0.0.1:5555"
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
@@ -147,16 +149,48 @@ func TestContractBootstrap(t *testing.T) {
 // route are wired for every requireAdmin endpoint (spot-checked here).
 func TestContractGuards(t *testing.T) {
 	srv := contractServer(t, "")
-	guarded := []string{"/api/network/approve", "/api/network/revoke", "/api/network/sync"}
-	for _, path := range guarded {
+	guarded := []struct{ method, path string }{
+		{"POST", "/api/network/approve"},
+		{"POST", "/api/network/revoke"},
+		{"POST", "/api/network/sync"},
+		{"GET", "/api/peers"},
+		{"POST", "/api/peers"},
+		{"DELETE", "/api/peers"},
+		{"POST", "/api/bootstrap"},
+		{"GET", "/api/exit-node"},
+		{"POST", "/api/exit-node"},
+		{"GET", "/api/client-exit"},
+		{"POST", "/api/client-exit"},
+		{"GET", "/api/devices"},
+		{"POST", "/api/devices"},
+		{"PUT", "/api/devices"},
+		{"DELETE", "/api/devices"},
+		{"GET", "/api/devices/hosts"},
+	}
+	for _, g := range guarded {
 		// non-mesh LAN caller -> 403
-		req := httptest.NewRequest("POST", path, strings.NewReader("{}"))
+		req := httptest.NewRequest(g.method, g.path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json") // required by csrfMiddleware
 		req.RemoteAddr = "192.168.1.50:5555"
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
-			t.Errorf("%s from LAN: want 403, got %d", path, rec.Code)
+			t.Errorf("%s %s from LAN: want 403, got %d", g.method, g.path, rec.Code)
 		}
+	}
+}
+
+// TestContractMeshWithoutToken confirms a mesh-address caller with no/invalid
+// bearer token gets 401 (distinct from the 403 an off-mesh LAN caller gets),
+// spot-checked on one representative newly-gated route.
+func TestContractMeshWithoutToken(t *testing.T) {
+	srv := contractServer(t, "")
+	req := httptest.NewRequest("GET", "/api/peers", nil)
+	req.RemoteAddr = "[200:1234::5]:5555" // on-mesh (0200::/7), no token
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("mesh caller w/o token: want 401, got %d", rec.Code)
 	}
 }
 

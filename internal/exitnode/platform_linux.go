@@ -5,6 +5,7 @@ package exitnode
 import (
 	"bytes"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"strings"
@@ -12,24 +13,34 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"github.com/vishvananda/netlink"
+
+	"github.com/tdhlabs/ratatoskr/internal/devices"
 )
 
-const forwardingSysctl = "/proc/sys/net/ipv6/conf/all/forwarding"
 const exitTable = "ratatoskr-exit"
 
-func platformSetForwarding(on bool) error {
+// forwardingSysctl targets the mesh interface specifically (conf/<ifname>/
+// forwarding), not conf/all/forwarding — the previous host-wide sysctl meant
+// Enable turned on IPv6 forwarding for every interface, and Disable
+// unconditionally forced it back to 0 with no regard for whatever the host's
+// own setting was before Enable ran.
+func forwardingSysctl(ifname string) string {
+	return "/proc/sys/net/ipv6/conf/" + ifname + "/forwarding"
+}
+
+func platformSetForwarding(ifname string, on bool) error {
 	v := []byte("0\n")
 	if on {
 		v = []byte("1\n")
 	}
-	if err := os.WriteFile(forwardingSysctl, v, 0o644); err != nil {
+	if err := os.WriteFile(forwardingSysctl(ifname), v, 0o644); err != nil {
 		return fmt.Errorf("could not set IPv6 forwarding: %w", err)
 	}
 	return nil
 }
 
-func platformReadForwarding() bool {
-	data, err := os.ReadFile(forwardingSysctl)
+func platformReadForwarding(ifname string) bool {
+	data, err := os.ReadFile(forwardingSysctl(ifname))
 	if err != nil {
 		return false
 	}
@@ -63,9 +74,16 @@ func platformApplyExitRules(rs ExitRuleSet) error {
 	for _, r := range rs.Rules {
 		switch r.Kind {
 		case RuleMasquerade:
+			// An untranslatable source is skipped, not fatal: aborting the whole
+			// apply on one malformed roster address meant a single bad entry
+			// stopped the gateway from coming up at all. The membership firewall
+			// was already fixed to skip-and-log for exactly this reason; this
+			// path had been left behind. Skipping is also the safe direction —
+			// the source simply doesn't get a masquerade, so it can't exit.
 			saddr, err := ip6SaddrMatch(r.Source)
 			if err != nil {
-				return err
+				log.Printf("exitnode: skipping masquerade for invalid source %q: %v", r.Source, err)
+				continue
 			}
 			ex := append(saddr, oifnameNeq(rs.IfName)...)
 			ex = append(ex, &expr.Masq{})
@@ -74,7 +92,8 @@ func platformApplyExitRules(rs ExitRuleSet) error {
 		case RuleForwardIn:
 			saddr, err := ip6SaddrMatch(r.Source)
 			if err != nil {
-				return err
+				log.Printf("exitnode: skipping forward accept for invalid source %q: %v", r.Source, err)
+				continue
 			}
 			ex := append(iifnameEq(rs.IfName), saddr...)
 			ex = append(ex, &expr.Verdict{Kind: expr.VerdictAccept})
@@ -83,6 +102,14 @@ func platformApplyExitRules(rs ExitRuleSet) error {
 		case RuleForwardReturn:
 			ex := append(oifnameEq(rs.IfName), ctEstablishedRelated()...)
 			ex = append(ex, &expr.Verdict{Kind: expr.VerdictAccept})
+			c.AddRule(&nftables.Rule{Table: table, Chain: fwd, Exprs: ex})
+
+		case RuleForwardDrop:
+			// Terminal: anything still arriving over the mesh interface that no
+			// preceding accept matched is not an allowed source. Scoped to
+			// iifname (not a chain policy) so unrelated host forwarding is
+			// untouched — see BuildExitRules.
+			ex := append(iifnameEq(rs.IfName), &expr.Verdict{Kind: expr.VerdictDrop})
 			c.AddRule(&nftables.Rule{Table: table, Chain: fwd, Exprs: ex})
 		}
 	}
@@ -125,10 +152,6 @@ func exitTableExists(c *nftables.Conn) bool {
 // --- client-side routing via netlink ---
 
 func platformAddClientRoute(prefix, address, ifname string) error {
-	link, err := netlink.LinkByName(ifname)
-	if err != nil {
-		return err
-	}
 	_, dst, err := net.ParseCIDR(prefix)
 	if err != nil {
 		return fmt.Errorf("invalid prefix %q: %w", prefix, err)
@@ -136,6 +159,19 @@ func platformAddClientRoute(prefix, address, ifname string) error {
 	gw := net.ParseIP(address)
 	if gw == nil {
 		return fmt.Errorf("invalid exit address %q", address)
+	}
+	// Reject a gateway outside the Yggdrasil mesh range: without this, any
+	// caller of UseExitNode (which the HTTP layer now gates, but this is
+	// defense-in-depth for e.g. an authenticated-but-malicious admin token)
+	// could install a default route toward an arbitrary IPv6 address. Checked
+	// before touching netlink so it's the same pure/cheap validation whether
+	// or not the interface actually exists.
+	if !devices.IsYggAddress(address) {
+		return fmt.Errorf("exit gateway %q is not a Yggdrasil mesh address", address)
+	}
+	link, err := netlink.LinkByName(ifname)
+	if err != nil {
+		return err
 	}
 	// RouteReplace is idempotent: it adds or overwrites.
 	return netlink.RouteReplace(&netlink.Route{
@@ -145,12 +181,24 @@ func platformAddClientRoute(prefix, address, ifname string) error {
 	})
 }
 
-func platformDelClientRoute(prefix string) error {
+// platformDelClientRoute removes the client-exit route. It matches the full
+// route we installed (destination + gateway + link), not the destination alone:
+// deleting by Dst removed whatever route currently owned that destination, so
+// clearing a ::/0 client-exit would tear out the host's own pre-existing
+// default route — one the app never installed and cannot put back.
+func platformDelClientRoute(prefix, address, ifname string) error {
 	_, dst, err := net.ParseCIDR(prefix)
 	if err != nil {
 		return fmt.Errorf("invalid prefix %q: %w", prefix, err)
 	}
-	err = netlink.RouteDel(&netlink.Route{Dst: dst})
+	route := &netlink.Route{Dst: dst}
+	if gw := net.ParseIP(address); gw != nil {
+		route.Gw = gw
+	}
+	if link, err := netlink.LinkByName(ifname); err == nil {
+		route.LinkIndex = link.Attrs().Index
+	}
+	err = netlink.RouteDel(route)
 	if err != nil && strings.Contains(err.Error(), "no such") {
 		return nil // already absent — idempotent
 	}

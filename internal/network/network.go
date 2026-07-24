@@ -15,6 +15,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -30,6 +31,16 @@ const (
 	RoleNone   = "none"
 	RoleOwner  = "owner"  // holds the network private key
 	RoleMember = "member" // holds only the pinned public key + cached roster
+)
+
+const (
+	// maxPendingRequests caps AddJoinRequest's pending list: it's open/
+	// unauthenticated by design (a prospective member has no credential yet),
+	// so without a cap the state file could grow unboundedly.
+	maxPendingRequests = 50
+	// pendingTTL prunes join requests nobody ever approved/denied, so the
+	// list stays bounded over time even absent an explicit cap hit.
+	pendingTTL = 24 * time.Hour
 )
 
 // NetworkError is returned for invalid membership operations.
@@ -70,12 +81,26 @@ func SaveState(path string, state map[string]any) error {
 		return &NetworkError{"Could not write network state: " + err.Error()}
 	}
 	out := bytes.TrimRight(buf.Bytes(), "\n")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+	// A unique temp name (not a predictable "path.tmp") so a pre-planted
+	// symlink can't redirect the write (this file carries the network private
+	// key when this node is the owner).
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return &NetworkError{"Could not write network state: " + err.Error()}
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	name := tmp.Name()
+	_, werr := tmp.Write(out)
+	cerr := tmp.Close()
+	if werr != nil {
+		os.Remove(name)
+		return &NetworkError{"Could not write network state: " + werr.Error()}
+	}
+	if cerr != nil {
+		os.Remove(name)
+		return &NetworkError{"Could not write network state: " + cerr.Error()}
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
 		return &NetworkError{"Could not write network state: " + err.Error()}
 	}
 	return nil
@@ -236,11 +261,23 @@ func AddJoinRequest(path, name, yggAddr, nodeKey string) (map[string]any, error)
 			return nil, &NetworkError{"Device is already a member"}
 		}
 	}
-	pending := toList(state["pending"])
+	pending := prunePending(toList(state["pending"]))
+	state["pending"] = pending
+
+	// Dedup on address as well as node_key: keyed on node_key alone, one mesh
+	// identity could occupy every slot in the pending list by rotating its
+	// claimed node_key. The HTTP layer binds ygg_address to the request's real
+	// (self-certifying) source address, so one address == one slot.
 	for _, p := range pending {
-		if mstr(asMap(p), "node_key") == nodeKey {
+		pm := asMap(p)
+		if mstr(pm, "node_key") == nodeKey || (yggAddr != "" && mstr(pm, "ygg_address") == yggAddr) {
+			SaveState(path, state)                          // persist the prune even on the dedup path
 			return map[string]any{"status": "pending"}, nil // already queued
 		}
+	}
+	if len(pending) >= maxPendingRequests {
+		SaveState(path, state) // persist the prune even though this one is refused
+		return nil, &NetworkError{"Too many pending join requests; try again later"}
 	}
 	pending = append(pending, map[string]any{
 		"name": name, "ygg_address": yggAddr, "node_key": nodeKey, "requested": nowISO(),
@@ -250,6 +287,21 @@ func AddJoinRequest(path, name, yggAddr, nodeKey string) (map[string]any, error)
 		return nil, err
 	}
 	return map[string]any{"status": "pending"}, nil
+}
+
+// prunePending drops join requests older than pendingTTL. An unparseable
+// "requested" timestamp is kept rather than dropped, so a request is never
+// silently lost to a formatting quirk.
+func prunePending(pending []any) []any {
+	cutoff := time.Now().UTC().Add(-pendingTTL)
+	out := make([]any, 0, len(pending))
+	for _, p := range pending {
+		t, err := time.Parse("2006-01-02T15:04:05-07:00", mstr(asMap(p), "requested"))
+		if err != nil || t.After(cutoff) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // Approve promotes a pending request to a member and re-signs the roster.
@@ -329,20 +381,33 @@ func Revoke(path, nodeKey string) (map[string]any, error) {
 }
 
 // ExportKey returns the network private key for backup / handing to a co-admin.
-func ExportKey(path string) (map[string]any, error) {
+func ExportKey(path, passphrase string) (map[string]any, error) {
 	state := LoadState(path)
 	if role(state) != RoleOwner {
 		return nil, &NetworkError{"Only an owner can export the network key"}
 	}
+	if passphrase == "" {
+		return nil, &NetworkError{"A passphrase is required to export the network key"}
+	}
+	seed, err := hex.DecodeString(mstr(state, "network_privkey"))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, &NetworkError{"Invalid network key"}
+	}
+	ciphertext, salt, err := encryptSeed(seed, passphrase)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
-		"network_id":      state["network_id"],
-		"network_privkey": state["network_privkey"],
-		"roster":          state["roster"],
+		"network_id":        state["network_id"],
+		"encrypted_privkey": ciphertext,
+		"salt":              salt,
+		"roster":            state["roster"],
 	}, nil
 }
 
-// ImportKey makes this node a co-owner by importing the network private key.
-func ImportKey(path, networkPrivkey, selfName, yggAddr, nodeKey string, roster map[string]any) (map[string]any, error) {
+// ImportKey makes this node a co-owner by importing the network private key,
+// decrypting it with passphrase (see ExportKey).
+func ImportKey(path, encryptedPrivkey, passphrase, salt, selfName, yggAddr, nodeKey string, roster map[string]any) (map[string]any, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
@@ -350,10 +415,17 @@ func ImportKey(path, networkPrivkey, selfName, yggAddr, nodeKey string, roster m
 	if role(state) != RoleNone {
 		return nil, &NetworkError{"This node already belongs to a network"}
 	}
-	seed, err := hex.DecodeString(networkPrivkey)
-	if err != nil || len(seed) != ed25519.SeedSize {
+	if passphrase == "" {
+		return nil, &NetworkError{"A passphrase is required to import the network key"}
+	}
+	seed, err := decryptSeed(encryptedPrivkey, salt, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	if len(seed) != ed25519.SeedSize {
 		return nil, &NetworkError{"Invalid network key"}
 	}
+	networkPrivkey := hex.EncodeToString(seed)
 	priv := ed25519.NewKeyFromSeed(seed)
 	networkID := hex.EncodeToString(priv[ed25519.SeedSize:])
 
@@ -376,6 +448,14 @@ func ImportKey(path, networkPrivkey, selfName, yggAddr, nodeKey string, roster m
 		"pending":         []any{},
 		"enforcement":     false,
 	}
+	// Seed the imported roster (once verified against the key we just derived)
+	// so buildAndSign continues its version chain instead of restarting at 1 —
+	// without this, a co-owner re-signing after import silently rewinds the
+	// version number, which every existing member's ApplySyncedRoster would
+	// then reject as older than what they've already cached.
+	if roster != nil && VerifyRoster(roster, networkID) {
+		state["roster"] = roster
+	}
 	if err := buildAndSign(state); err != nil {
 		return nil, err
 	}
@@ -395,15 +475,15 @@ func Join(path, networkID, ownerAddr, selfName, yggAddr, nodeKey string) (map[st
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
-	state := LoadState(path)
-	if role(state) != RoleNone {
+	old := LoadState(path)
+	if role(old) != RoleNone {
 		return nil, &NetworkError{"This node already belongs to a network"}
 	}
 	pub, err := hex.DecodeString(networkID)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		return nil, &NetworkError{"Invalid network id"}
 	}
-	state = map[string]any{
+	state := map[string]any{
 		"role":           RoleMember,
 		"network_id":     networkID,
 		"owner_address":  ownerAddr,
@@ -411,6 +491,12 @@ func Join(path, networkID, ownerAddr, selfName, yggAddr, nodeKey string) (map[st
 		"roster":         nil,
 		"enforcement":    false,
 		"joined_pending": true,
+	}
+	// Carry a version floor forward only when rejoining the *same* network
+	// this node previously Left — a different network's roster legitimately
+	// starts at version 1 and must not be blocked by an unrelated floor.
+	if floor := toInt(old["min_roster_version"]); floor > 0 && mstr(old, "min_roster_network_id") == networkID {
+		state["min_roster_version"] = floor
 	}
 	if err := SaveState(path, state); err != nil {
 		return nil, err
@@ -430,10 +516,23 @@ func ApplySyncedRoster(path string, roster map[string]any) (map[string]any, erro
 	if !VerifyRoster(roster, mstr(state, "network_id")) {
 		return nil, &NetworkError{"Roster signature verification failed"}
 	}
+	// A same-version, different-content roster from a legitimate co-owner is
+	// accepted (strict <, not <=): a co-owner already holds the network
+	// private key and can rewrite the roster at version+1 anyway, so
+	// rejecting an exact-version replacement wouldn't meaningfully raise the
+	// bar, and would also break benign re-sync (re-fetching an unchanged
+	// roster at the same version must still succeed).
 	if cached := asMap(state["roster"]); cached != nil {
 		if toInt(roster["version"]) < toInt(cached["version"]) {
 			return nil, &NetworkError{"Refusing to apply an older roster version"}
 		}
+	} else if floor := toInt(state["min_roster_version"]); floor > 0 && toInt(roster["version"]) < floor {
+		// No cached roster (fresh join, or right after Leave) used to skip
+		// the rollback check entirely, letting a stale-but-validly-signed
+		// roster back in — e.g. after Leave-and-rejoin, silently re-admitting
+		// a member the owner had revoked. min_roster_version survives Leave
+		// (see below) specifically to close that gap.
+		return nil, &NetworkError{"Refusing to apply a roster older than this node's last known version"}
 	}
 	state["roster"] = roster
 	selfKey := mstr(asMap(state["self"]), "node_key")
@@ -451,12 +550,69 @@ func ApplySyncedRoster(path string, roster map[string]any) (map[string]any, erro
 	return state, nil
 }
 
-// Leave resets this node to belonging to no network.
+// SetEnforcement toggles the membership firewall flag under stateMu. Callers
+// previously did their own unlocked LoadState/mutate/SaveState here, racing
+// against Approve/Revoke's locked read-modify-write and silently reverting a
+// completed revocation if the two interleaved.
+func SetEnforcement(path string, enabled bool) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
+	state := LoadState(path)
+	if role(state) == RoleNone {
+		return nil, &NetworkError{"Join or create a network first"}
+	}
+	state["enforcement"] = enabled
+	if err := SaveState(path, state); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+// SetPrivateMode toggles the private-mode flag under stateMu, for the same
+// reason SetEnforcement exists.
+func SetPrivateMode(path string, enabled bool) (map[string]any, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
+	state := LoadState(path)
+	if role(state) == RoleNone {
+		return nil, &NetworkError{"Join or create a network first"}
+	}
+	state["private_mode"] = enabled
+	if err := SaveState(path, state); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+// Leave resets this node to belonging to no network. The last-known roster
+// version is preserved as min_roster_version so a subsequent re-join can't be
+// tricked by a stale-but-validly-signed roster (see ApplySyncedRoster) — a
+// version floor a fresh Join (no cached roster yet) would otherwise have no
+// way to enforce.
 func Leave(path string) (map[string]any, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 
+	old := LoadState(path)
+	floor := 0
+	if cached := asMap(old["roster"]); cached != nil {
+		floor = toInt(cached["version"])
+	}
+	if oldFloor := toInt(old["min_roster_version"]); oldFloor > floor {
+		floor = oldFloor
+	}
 	state := map[string]any{"role": RoleNone}
+	if floor > 0 {
+		// network_id is kept alongside the floor (not just the floor alone) so
+		// a later Join can tell whether it's rejoining *this* network (honor
+		// the floor) or a different one (a fresh network legitimately starts
+		// its roster at version 1 and must not be blocked by an unrelated
+		// floor).
+		state["min_roster_version"] = floor
+		state["min_roster_network_id"] = old["network_id"]
+	}
 	if err := SaveState(path, state); err != nil {
 		return nil, err
 	}

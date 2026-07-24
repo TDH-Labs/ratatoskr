@@ -3,6 +3,8 @@ package exitnode
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"sync"
 )
 
 // ReadState reads the shared commander-state.json, returning {} on any error
@@ -19,10 +21,22 @@ func ReadState(path string) map[string]any {
 	return s
 }
 
+// stateMu serializes WriteState's read-merge-write. The merge preserves other
+// keys only if nothing else mutates the file in between: two concurrent admin
+// requests (say POST /api/exit-node and POST /api/client-exit) would otherwise
+// each read the same pre-mutation document and the later rename would silently
+// drop the earlier writer's key. The atomic rename prevents a torn file, not a
+// lost update. yggconf already serializes its equivalent path; these state
+// files had been left without it.
+var stateMu sync.Mutex
+
 // WriteState merges updates into the existing state, preserving other keys
 // (e.g. the client-exit module's keys), and writes it back. Best-effort: a
 // write failure is swallowed, matching the Python _write_state.
 func WriteState(path string, updates map[string]any) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
 	s := ReadState(path)
 	for k, v := range updates {
 		s[k] = v
@@ -31,11 +45,22 @@ func WriteState(path string, updates map[string]any) {
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, data, 0o644) != nil {
+	// A unique temp name (not a predictable "path.tmp") so a pre-planted
+	// symlink can't redirect the write; os.CreateTemp's 0600 also fixes this
+	// file's previous world-readable 0644 to match this codebase's other
+	// state files.
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return
 	}
-	os.Rename(tmp, path)
+	name := tmp.Name()
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil {
+		os.Remove(name)
+		return
+	}
+	os.Rename(name, path)
 }
 
 func savedExitIntent(path string) bool {

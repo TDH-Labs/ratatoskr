@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/tdhlabs/ratatoskr/internal/devices"
 	"github.com/tdhlabs/ratatoskr/internal/firewall"
 	"github.com/tdhlabs/ratatoskr/internal/network"
 )
@@ -13,9 +14,25 @@ func netError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 }
 
-// handleNetworkStatus returns membership status plus live firewall state. Open.
+// handleNetworkStatus returns membership status plus live firewall state.
+//
+// Reachable by anyone (the UI needs it before the node belongs to a network, so
+// it can't be admin-gated), but the *membership detail* is gated on the same
+// condition as GET /api/network/roster: loopback, or a caller whose mesh source
+// address is already a roster member. Without that, this endpoint handed the
+// full device inventory of a "private" network — every member's name,
+// ygg_address and node_key — to any anonymous caller on the public mesh, which
+// silently defeated the roster endpoint's gate.
 func (s *Server) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
-	status := network.PublicStatus(network.LoadState(s.cfg.NetworkStateFile))
+	state := network.LoadState(s.cfg.NetworkStateFile)
+	status := network.PublicStatus(state)
+	if !isLoopback(remoteIP(r)) && !isMemberAddress(state, remoteIP(r)) {
+		// Leave the non-sensitive shape intact (role/member_count/enforcement/
+		// fingerprint) so the UI and join flow still work for a stranger.
+		delete(status, "members")
+		delete(status, "pending")
+		delete(status, "owner_address")
+	}
 	status["firewall"] = firewall.Status()
 	writeJSON(w, http.StatusOK, status)
 }
@@ -54,7 +71,38 @@ func (s *Server) handleNetworkJoinRequest(w http.ResponseWriter, r *http.Request
 	if name == "" {
 		name = "device"
 	}
-	res, err := network.AddJoinRequest(s.cfg.NetworkStateFile, name, body.Address, body.NodeKey)
+
+	// The claimed identity was taken entirely on trust, and ygg_address flows
+	// through Approve into MemberAddresses -> nftables rules. Two checks:
+	//
+	//  - the address must be a well-formed mesh address, so a malformed entry
+	//    can never reach the firewall builder; and
+	//  - for an on-mesh caller it must be *their own* source address. Yggdrasil
+	//    addresses are self-certifying and unspoofable over an established
+	//    connection, so this turns a self-asserted claim into an authenticated
+	//    one, and incidentally bounds the queue: one identity can hold one slot
+	//    (AddJoinRequest also dedups on address now), instead of filling all 50
+	//    by rotating node_key.
+	//
+	// Loopback is exempt: that's the operator enqueuing on the node itself.
+	if !devices.IsYggAddress(body.Address) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "ygg_address must be a valid Yggdrasil address (0200::/7)",
+		})
+		return
+	}
+	if src := remoteIP(r); !isLoopback(src) && devices.NormalizeAddress(body.Address) != devices.NormalizeAddress(src) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "ygg_address must match the address this request came from",
+		})
+		return
+	}
+	if len(body.NodeKey) == 0 || len(body.NodeKey) > 128 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "node_key is required"})
+		return
+	}
+
+	res, err := network.AddJoinRequest(s.cfg.NetworkStateFile, name, devices.NormalizeAddress(body.Address), body.NodeKey)
 	if err != nil {
 		netError(w, err)
 		return
@@ -69,14 +117,9 @@ func (s *Server) handleNetworkEnforcement(w http.ResponseWriter, r *http.Request
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 
-	state := network.LoadState(s.cfg.NetworkStateFile)
-	if network.PublicStatus(state)["role"] == network.RoleNone {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Join or create a network first"})
-		return
-	}
-	state["enforcement"] = body.Enabled
-	if err := network.SaveState(s.cfg.NetworkStateFile, state); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+	state, err := network.SetEnforcement(s.cfg.NetworkStateFile, body.Enabled)
+	if err != nil {
+		netError(w, err)
 		return
 	}
 	var ferr error
@@ -94,9 +137,15 @@ func (s *Server) handleNetworkEnforcement(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, status)
 }
 
-// handleNetworkExportKey returns the network private key. localOnly.
+// handleNetworkExportKey returns the network private key, encrypted under a
+// caller-supplied passphrase. localOnly. POST (not GET) since it now needs a
+// JSON body to carry the passphrase.
 func (s *Server) handleNetworkExportKey(w http.ResponseWriter, r *http.Request) {
-	exported, err := network.ExportKey(s.cfg.NetworkStateFile)
+	var body struct {
+		Passphrase string `json:"passphrase"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	exported, err := network.ExportKey(s.cfg.NetworkStateFile, body.Passphrase)
 	if err != nil {
 		netError(w, err)
 		return
@@ -117,5 +166,8 @@ func (s *Server) reapplyEnforcement(state map[string]any) error {
 			members = append(members, addr)
 		}
 	}
-	return firewall.Apply(members, s.commanderPort())
+	// The join port — NOT the management port. The firewall opens only the
+	// listener a non-member legitimately needs; members reach management
+	// through their own source-address accept.
+	return firewall.Apply(members, s.joinPort())
 }

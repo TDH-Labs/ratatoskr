@@ -9,7 +9,7 @@ import "net/http"
 func (s *Server) handleSelf(w http.ResponseWriter, r *http.Request) {
 	result, err := s.ygg.Send("getSelf", nil)
 	if err != nil {
-		writeYggError(w, err)
+		writeYggError(w, r, err)
 		return
 	}
 

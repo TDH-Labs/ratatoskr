@@ -24,6 +24,15 @@ func isLoopback(ip string) bool {
 	return parsed != nil && parsed.IsLoopback()
 }
 
+// isLoopbackHost reports whether a URL hostname refers to this machine, by
+// literal address or by the reserved "localhost" name.
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	return isLoopback(host)
+}
+
 func bearerToken(r *http.Request) string {
 	auth := r.Header.Get("Authorization")
 	if strings.HasPrefix(auth, "Bearer ") {
@@ -72,15 +81,25 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-// commanderPort is the management port (for the membership firewall allow rule).
+// commanderPort is the management port (used to build node-to-node URLs).
 func (s *Server) commanderPort() int {
-	_, port, err := net.SplitHostPort(s.cfg.ListenAddr)
+	return portOf(s.cfg.ListenAddr, 8080)
+}
+
+// joinPort is the join-request listener's port. This is the ONLY port the
+// membership firewall opens to non-members (see firewall.BuildRuleSet).
+func (s *Server) joinPort() int {
+	return portOf(s.cfg.JoinListenAddr, 8081)
+}
+
+func portOf(addr string, def int) int {
+	_, port, err := net.SplitHostPort(addr)
 	if err == nil {
 		if p, err := strconv.Atoi(port); err == nil {
 			return p
 		}
 	}
-	return 8080
+	return def
 }
 
 // selfIdentity returns this node's (ygg address, node key) from the admin socket.
